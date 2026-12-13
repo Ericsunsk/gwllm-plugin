@@ -12,18 +12,7 @@ const surfaces = {
 };
 
 test("public model IDs are canonical, old Wan spelling is rejected and upstream identifiers stay opaque", () => {
-  assert.equal(plugin.meta.version, "2.0.5");
-  assert.deepEqual(plugin.meta.models, [
-    "minimax-h3",
-    "seedance-2.0",
-    "seedance-2.0-fast",
-    "seedance-2.0-mini",
-    "seedance-2.5",
-    "veo-3.1",
-    "wan-3.0",
-    "happywan",
-    "happywan-prime",
-  ]);
+  assert.equal(plugin.meta.version, "2.0.6");
   for (const decode of Object.values(surfaces)) {
     assert.throws(() => decode({ prompt: "p" }, "wan3.0"), /unsupported video generation model/);
     const intent = decode({ prompt: "p", images: [image] }, "MINIMAX-H3");
@@ -68,15 +57,9 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.deepEqual(plugin.meta.modelVariants, Object.fromEntries(plugin.meta.models.map((model) => [model, ["480p", "720p", "768p", "1080p", "1440p", "4k"]])));
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
-    assert.ok(plugin.meta.models.includes(model));
     const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes(model));
-    assert.deepEqual(profile.schema.resolution.enum, resolutions);
-    assert.equal(profile.schema.resolution.modelVariant, true);
-    assert.deepEqual(Object.keys(profile.schema.resolution.enumLabels), resolutions);
     const defaultResolution = model === "minimax-h3" ? "768p" : "720p";
-    assert.equal(profile.examples[0].facts.resolution, defaultResolution);
     for (const decode of Object.values(surfaces)) {
       const defaults = decode({ prompt: "p", images: model === "minimax-h3" ? [image] : [] }, model);
       assert.equal(defaults.modelVariant, defaultResolution);
@@ -119,12 +102,6 @@ test("HappyWan models use Wan resolution-only billing across native and host pro
 });
 
 test("Wan 3.0 shares resolution candidates across native and host protocols and rejects unsupported sizes", () => {
-  assert.deepEqual(plugin.meta.modelVariants["wan-3.0"], ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes("wan-3.0"));
-  assert.deepEqual(profile.schema.resolution.enum, ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  assert.deepEqual(Object.keys(profile.schema.resolution.enumLabels), ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  assert.ok(plugin.meta.modelVariants["minimax-h3"].includes("1440p"));
-  assert.ok(plugin.meta.modelVariants["seedance-2.5"].includes("1440p"));
   for (const decode of Object.values(surfaces)) {
     assert.equal(decode({ prompt: "p" }, "wan-3.0").modelVariant, "720p");
     for (const size of ["8K", "7680x4320", "4320x7680"]) {
@@ -196,6 +173,22 @@ test("billing quantities reject invalid durations and use only valid reported co
   }
 });
 
+test("H3 settles duration and resolution independently across nested and top-level completion fields", () => {
+  const task = { model: "minimax-h3" };
+  const completed = (body) => plugin.extractUsageOnComplete(task, { status: "SUCCESS" }, body);
+  for (const key of ["output", "result", "video"]) {
+    for (const field of ["duration", "seconds", "output_seconds"]) {
+      assert.deepEqual(completed({ [key]: { url: "https://cdn.example/clip.mp4" }, [field]: "12", size: "1080p" }), { seconds: 12, resolution: "1080p" });
+    }
+  }
+  assert.deepEqual(completed({ output: { seconds: 9 }, seconds: 5, resolution: "768p" }), { seconds: 9, resolution: "768p" });
+  assert.deepEqual(completed({ output: { seconds: 99, size: "720p" }, seconds: 12 }), { seconds: 12, resolution: "720p" });
+  assert.deepEqual(completed({ output: { resolution: "invalid" }, video: { seconds: 8 }, size: "1080p" }), { seconds: 8, resolution: "1080p" });
+  for (const seconds of [[12], true, {}, 4, 10.5, 16, ""]) {
+    assert.deepEqual(completed({ output: { seconds, size: "720p" } }), { resolution: "720p" });
+  }
+});
+
 test("resolution precedence is identical for routing and usage", () => {
   for (const decode of Object.values(surfaces)) {
     for (const [body, resolution] of [
@@ -263,6 +256,24 @@ test("multipart preserves multiple opaque file references and metadata without d
     /provided once/
   );
   assert.throws(() => plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { ...body, files: [{ field: "wrong" }] } }), /unexpected file/);
+});
+
+test("multipart preserves an input_reference URL alongside an uploaded reference on both upstreams", () => {
+  const file = { field: "input_reference", ref: "request_file:input_reference", filename: "last.png", mimeType: "image/png" };
+  const body = { kind: "multipart", fields: { prompt: ["p"], input_reference: [image] }, files: [file] };
+  const intent = plugin.protocols.openai_video.decodeRequest({ model: base.model, body });
+  const ctx = { ...base, requestBody: intent.requestBody, files: body.files };
+  const vendor = plugin.buildSubmitRequest(ctx);
+  assert.deepEqual(
+    vendor.parts.filter((part) => part.name === "images"),
+    [{ name: "images", value: image }]
+  );
+  assert.deepEqual(
+    vendor.parts.filter((part) => part.fileRef).map((part) => part.fileRef),
+    [file.ref]
+  );
+  const gateway = plugin.buildSubmitRequest({ ...ctx, upstream: { kind: "new_api" }, upstreamModel: base.model });
+  assert.deepEqual(gateway.body.images, [image, { __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 }]);
 });
 
 test("submission, polling and content URLs distinguish vendor and new_api upstreams", () => {

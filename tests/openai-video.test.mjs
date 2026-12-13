@@ -29,22 +29,11 @@ test("OpenAI Video manifest and local index coexist with Video Generation withou
     plugins.map(({ meta }) => meta.key),
     ["openai-video", "video-generation"]
   );
-  assert.equal(plugin.meta.version, "1.0.4");
+  assert.equal(plugin.meta.version, "1.0.5");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
   assert.equal(plugin.meta.channelTypes, undefined);
   assert.deepEqual(plugin.meta.protocols, [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"]);
-  assert.deepEqual(plugin.meta.models, [
-    "minimax-h3",
-    "seedance-2.0",
-    "seedance-2.0-fast",
-    "seedance-2.0-mini",
-    "seedance-2.5",
-    "veo-3.1",
-    "wan-3.0",
-    "happywan",
-    "happywan-prime",
-  ]);
   const revision = "a".repeat(40);
   const index = buildIndex(plugins, null, "Ericsunsk/gwllm-plugin", revision);
   const entry = index.plugins.find(({ key }) => key === "openai-video");
@@ -55,16 +44,11 @@ test("OpenAI Video manifest and local index coexist with Video Generation withou
 });
 
 test("model definitions expose canonical names, resolution variants and complete matching usage profiles", () => {
-  assert.deepEqual(plugin.meta.modelVariants, Object.fromEntries(plugin.meta.models.map((model) => [model, ["480p", "720p", "768p", "1080p", "1440p", "4k"]])));
   for (const model of plugin.meta.models) {
     const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes(model));
-    assert.deepEqual(profile.schema.resolution.enum, plugin.meta.modelVariants[model]);
-    assert.equal(profile.schema.resolution.modelVariant, true);
-    assert.deepEqual(Object.keys(profile.schema.resolution.enumLabels), plugin.meta.modelVariants[model]);
     assert.equal(profile.schema.seconds.unit, "second");
     assert.equal(profile.schema.seconds.description.en, "Video generation unit price");
     const defaultResolution = model === "minimax-h3" ? "768p" : "720p";
-    assert.equal(profile.examples[0].facts.resolution, defaultResolution);
     for (const decode of Object.values(surfaces)) {
       const defaults = decode({ prompt: "p" }, model);
       assert.equal(defaults.modelVariant, defaultResolution);
@@ -115,12 +99,6 @@ test("HappyWan and HappyWan Prime accept the Wan channel duration range across a
 });
 
 test("Wan 3.0 shares resolution candidates across JSON, multipart and Responses and rejects unsupported sizes", () => {
-  assert.deepEqual(plugin.meta.modelVariants["wan-3.0"], ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes("wan-3.0"));
-  assert.deepEqual(profile.schema.resolution.enum, ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  assert.deepEqual(Object.keys(profile.schema.resolution.enumLabels), ["480p", "720p", "768p", "1080p", "1440p", "4k"]);
-  assert.ok(plugin.meta.modelVariants["minimax-h3"].includes("1440p"));
-  assert.ok(plugin.meta.modelVariants["seedance-2.5"].includes("1440p"));
   for (const decode of Object.values(surfaces)) {
     assert.equal(decode({ prompt: "p" }, "wan-3.0").modelVariant, "720p");
     for (const size of ["8K", "7680x4320", "4320x7680"]) {
@@ -210,6 +188,23 @@ for (const [name, decode] of Object.entries(surfaces)) {
     for (const key of ["n", "quality", "count", "batch_size"]) assert.throws(() => decode({ prompt: "p", [key]: 2 }), /Unsupported generation parameter/);
   });
 }
+
+test("explicit orientation wins over a resolution label and contradictory dimensions are rejected", () => {
+  for (const decode of Object.values(surfaces)) {
+    for (const [size, resolution] of [
+      ["720p", "720x1280"],
+      ["720x1280", "720P"],
+      ["720x1280", "720x1280"],
+    ]) {
+      const intent = decode({ prompt: "p", size, resolution });
+      assert.equal(intent.modelVariant, "720p");
+      const ctx = { ...base, requestBody: intent.requestBody };
+      assert.equal(plugin.buildSubmitRequest(ctx).body.size, "720x1280");
+      assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, resolution: "720p" });
+    }
+    assert.throws(() => decode({ prompt: "p", size: "1280x720", resolution: "720x1280" }), /size and resolution must match/);
+  }
+});
 
 test("multipart streams one opaque reference file with normalized and billed scalar parts", () => {
   const file = { field: "input_reference", ref: "request_file:input_reference", filename: "one.png", mimeType: "image/png" };

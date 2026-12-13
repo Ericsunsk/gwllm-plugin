@@ -2,7 +2,7 @@
   "endOfLine": "lf",
   "insertFinalNewline": true,
   "printWidth": 160,
-  "quoteProps": "as-needed",
+  "quoteProps": "consistent",
   "semi": true,
   "singleQuote": false,
   "tabWidth": 2,

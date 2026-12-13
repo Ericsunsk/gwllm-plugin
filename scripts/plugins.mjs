@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import semver from "semver";
 
 // Keep the host's schema snapshot unchanged; the host remains the final admission boundary.
 export async function loadPlugins(root) {
@@ -22,7 +23,7 @@ export async function loadPlugins(root) {
     if (!validate(meta)) throw new Error(`${relativePath}: ${ajv.errorsText(validate.errors)}`);
     if (meta.key !== entry.name) throw new Error(`${relativePath}: directory must equal meta.key`);
     if (!/^[a-z][a-z0-9-]{0,29}$/.test(meta.key)) throw new Error(`${relativePath}: invalid plugin key`);
-    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(meta.version)) throw new Error(`${relativePath}: invalid version`);
+    if (semver.valid(meta.version) !== meta.version) throw new Error(`${relativePath}: invalid version`);
     for (const hook of ["buildSubmitRequest", "parseSubmitResponse", "buildQueryRequest", "parseTaskResult"]) {
       if (typeof module[hook] !== "function") throw new Error(`${relativePath}: missing ${hook}`);
     }

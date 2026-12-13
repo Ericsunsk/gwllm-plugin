@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "validate": "node scripts/validate.mjs",
+    "validate": "node scripts/sync-catalog.mjs --check && node scripts/validate.mjs",
+    "sync:catalog": "node scripts/sync-catalog.mjs",
     "lint": "oxlint --deny-warnings .",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
@@ -16,7 +17,8 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "oxfmt": "0.72.0",
-    "oxlint": "1.93.0"
+    "oxlint": "1.93.0",
+    "semver": "7.8.6"
   },
   "engines": {
     "node": "22.23.2"

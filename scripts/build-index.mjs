@@ -3,20 +3,18 @@ import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { loadPlugins } from "./plugins.mjs";
+import { releaseLookup } from "./release-history.mjs";
 
-export function buildIndex(plugins, previous, repository, revision) {
+export function buildIndex(plugins, previous, repository, revision, history = []) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("Invalid GitHub repository");
   if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error("Release revision must be a full commit SHA");
-  if (previous && (previous.indexVersion !== 1 || !Array.isArray(previous.plugins))) throw new Error("Invalid previous marketplace index");
-  const previousEntries = new Map((previous?.plugins || []).map((plugin) => [plugin.key, plugin]));
+  const findRelease = releaseLookup(previous, history);
   const entries = new Map(
     (previous?.plugins || []).map((plugin) => [plugin.key, { ...plugin, versions: plugin.versions.filter((version) => version.version === plugin.latest) }])
   );
   for (const { meta, source, relativePath } of plugins) {
     const sha256 = createHash("sha256").update(source).digest("hex");
-    const existing = previousEntries.get(meta.key);
-    const released = existing?.versions.find((version) => version.version === meta.version);
-    if (released && released.sha256 !== sha256) throw new Error(`${meta.key}@${meta.version} was already released with different source; bump meta.version`);
+    const released = findRelease(meta, sha256);
     // Keep the current release's immutable reference while removing every older version.
     const version = released || {
       version: meta.version,

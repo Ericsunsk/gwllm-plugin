@@ -1,19 +1,30 @@
 // Adapted from QuantumNous / new-api's Sora plugin under AGPL-3.0-or-later.
 // This independently maintained plugin defines its own model and request contract.
-const RESOLUTIONS = ["480p", "720p", "768p", "1080p", "1440p", "4k"];
-const DURATION = { default: 5, min: 1, max: 3600 };
-const WAN_SETTINGS = { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION };
-const MODEL_DEFINITIONS = {
-  "minimax-h3": { resolutions: RESOLUTIONS, defaultResolution: "768p", seconds: DURATION },
-  "seedance-2.0": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "seedance-2.0-fast": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "seedance-2.0-mini": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "seedance-2.5": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "veo-3.1": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "wan-3.0": WAN_SETTINGS,
-  happywan: WAN_SETTINGS,
-  "happywan-prime": WAN_SETTINGS,
+
+// BEGIN shared video definitions (npm run sync:catalog)
+
+const SEEDANCE = { family: "seedance", defaultResolution: "720p" };
+const WAN = { family: "wan", defaultResolution: "720p" };
+const VIDEO_MODELS = {
+  "minimax-h3": { family: "h3", defaultResolution: "768p" },
+  "seedance-2.0": SEEDANCE,
+  "seedance-2.0-fast": SEEDANCE,
+  "seedance-2.0-mini": SEEDANCE,
+  "seedance-2.5": SEEDANCE,
+  "veo-3.1": { family: "veo", defaultResolution: "720p" },
+  "wan-3.0": WAN,
+  "happywan": WAN,
+  "happywan-prime": WAN,
 };
+const MODEL_NAMES = Object.keys(VIDEO_MODELS);
+
+function canonicalModel(name) {
+  const normalized = name.toLowerCase();
+  return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
+}
+
+const SECONDS_FIELD = { type: "number", unit: "second", description: { en: "Video generation unit price", zh: "视频生成单价" } };
+
 const RESOLUTION_DIMENSIONS = {
   "480p": "854x480",
   "720p": "1280x720",
@@ -22,40 +33,76 @@ const RESOLUTION_DIMENSIONS = {
   "1440p": "2560x1440",
   "4k": "3840x2160",
 };
-const MODEL_NAMES = Object.keys(MODEL_DEFINITIONS);
-const SECONDS_FIELD = { type: "number", unit: "second", description: { en: "Video generation unit price", zh: "视频生成单价" } };
+const RESOLUTIONS = Object.keys(RESOLUTION_DIMENSIONS);
+const RESOLUTION_FIELD = {
+  enum: RESOLUTIONS,
+  modelVariant: true,
+  enumLabels: Object.fromEntries(RESOLUTIONS.map((resolution) => [resolution, { en: resolution.toUpperCase(), zh: resolution.toUpperCase() }])),
+  description: { en: "Output video resolution", zh: "输出视频分辨率" },
+};
+
+function parseVideoSize(value) {
+  const normalized = value.toLowerCase();
+  for (const [resolution, dimensions] of Object.entries(RESOLUTION_DIMENSIONS)) {
+    if (normalized === resolution) return { resolution };
+    if (normalized === dimensions || normalized === dimensions.split("x").reverse().join("x")) return { resolution, dimensions: normalized };
+  }
+  return null;
+}
+
+function responsesContent(input) {
+  const texts = [];
+  const images = [];
+  const items = typeof input === "string" ? [input] : Array.isArray(input) ? input : [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      texts.push(item);
+      continue;
+    }
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
+    for (const part of content) {
+      if (typeof part === "string") texts.push(part);
+      else if (part && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
+      else if (part && ["input_image", "image_url"].includes(part.type)) {
+        const image = part.image_url;
+        images.push(image && typeof image === "object" ? image.url : image);
+      }
+    }
+  }
+  return { prompt: texts.filter((value) => value.trim()).join("\n"), images };
+}
+
+function multipartMetadata(value) {
+  try {
+    return JSON.parse(value);
+  } catch (e) {
+    throw new Error("metadata must be a JSON object string", { cause: e });
+  }
+}
+
+// END shared video definitions
+
+const DURATION = { default: 5, min: 1, max: 3600 };
 
 export const meta = {
   apiVersion: 1,
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.4",
+  version: "1.0.5",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: MODEL_NAMES,
-  modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, MODEL_DEFINITIONS[model].resolutions])),
+  modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
   usageSchema: {},
-  usageProfiles: MODEL_NAMES.map((model) => {
-    const definition = MODEL_DEFINITIONS[model];
-    return {
-      models: [model],
-      schema: {
-        seconds: SECONDS_FIELD,
-        resolution: {
-          enum: definition.resolutions,
-          modelVariant: true,
-          enumLabels: Object.fromEntries(
-            definition.resolutions.map((resolution) => [resolution, { en: resolution.toUpperCase(), zh: resolution.toUpperCase() }])
-          ),
-          description: { en: "Output video resolution", zh: "输出视频分辨率" },
-        },
-      },
-      examples: [{ label: model, facts: { seconds: definition.seconds.default, resolution: definition.defaultResolution } }],
-    };
-  }),
+  usageProfiles: MODEL_NAMES.map((model) => ({
+    models: [model],
+    schema: { seconds: SECONDS_FIELD, resolution: RESOLUTION_FIELD },
+    examples: [{ label: model, facts: { seconds: DURATION.default, resolution: VIDEO_MODELS[model].defaultResolution } }],
+  })),
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
 
@@ -68,46 +115,48 @@ function text(value) {
 }
 
 function videoSize(value) {
-  const normalized = text(value).toLowerCase();
-  for (const [resolution, dimensions] of Object.entries(RESOLUTION_DIMENSIONS)) {
-    const portrait = dimensions.split("x").reverse().join("x");
-    if (normalized === resolution) return { resolution, size: dimensions };
-    if (normalized === dimensions || normalized === portrait) return { resolution, size: normalized };
-  }
-  throw new Error("Unsupported video size or resolution");
+  const size = parseVideoSize(text(value));
+  if (!size) throw new Error("Unsupported video size or resolution");
+  return size;
 }
 
-function requestSeconds(value, definition) {
-  if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim()))
-    throw new Error("Video duration must be an integer between " + definition.min + " and " + definition.max + " seconds");
-  const seconds = Number(value);
-  if (!Number.isInteger(seconds) || seconds < definition.min || seconds > definition.max)
-    throw new Error("Video duration must be an integer between " + definition.min + " and " + definition.max + " seconds");
+function requestVideoSize(req, defaultResolution) {
+  const fromSize = req.size === undefined ? null : videoSize(req.size);
+  const fromResolution = req.resolution === undefined ? null : videoSize(req.resolution);
+  if (fromSize && fromResolution) {
+    const conflict = fromSize.dimensions && fromResolution.dimensions && fromSize.dimensions !== fromResolution.dimensions;
+    if (fromSize.resolution !== fromResolution.resolution || conflict) throw new Error("size and resolution must match");
+  }
+  const resolution = fromSize?.resolution ?? fromResolution?.resolution ?? defaultResolution;
+  return { resolution, size: fromSize?.dimensions ?? fromResolution?.dimensions ?? RESOLUTION_DIMENSIONS[resolution] };
+}
+
+function requestSeconds(req) {
+  const value = req.seconds === undefined ? req.duration : req.seconds;
+  if (value === undefined) return DURATION.default;
+  const seconds = parseSeconds(value);
+  if (req.seconds !== undefined && req.duration !== undefined && seconds !== parseSeconds(req.duration)) throw new Error("seconds and duration must match");
   return seconds;
 }
 
-// Both decoders and driver hooks cross this seam: the body sent and billed is identical.
+function parseSeconds(value) {
+  const seconds = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isInteger(seconds) || seconds < DURATION.min || seconds > DURATION.max)
+    throw new Error("Video duration must be an integer between " + DURATION.min + " and " + DURATION.max + " seconds");
+  return seconds;
+}
+
 function normalizeRequest(req, model, files) {
   if (!object(req)) throw new Error("Request body must be an object");
-  const canonical = MODEL_NAMES.find((name) => name.toLowerCase() === text(model).toLowerCase());
+  const canonical = canonicalModel(text(model));
   if (!canonical) throw new Error("Unsupported OpenAI Video model");
-  const definition = MODEL_DEFINITIONS[canonical];
   for (const key of ["n", "quality", "count", "batch_size"]) {
     if (req[key] !== undefined) throw new Error("Unsupported generation parameter: " + key);
   }
   const prompt = text(req.prompt);
   if (!prompt) throw new Error("Video prompt is required");
-  const seconds =
-    req.seconds === undefined
-      ? req.duration === undefined
-        ? definition.seconds.default
-        : requestSeconds(req.duration, definition.seconds)
-      : requestSeconds(req.seconds, definition.seconds);
-  if (req.seconds !== undefined && req.duration !== undefined && seconds !== requestSeconds(req.duration, definition.seconds))
-    throw new Error("seconds and duration must match");
-  const output = videoSize(req.size === undefined ? (req.resolution === undefined ? definition.defaultResolution : req.resolution) : req.size);
-  if (req.resolution !== undefined && videoSize(req.resolution).resolution !== output.resolution) throw new Error("size and resolution must match");
-  if (!definition.resolutions.includes(output.resolution)) throw new Error(canonical + " resolution must be one of " + definition.resolutions.join(", "));
+  const seconds = requestSeconds(req);
+  const output = requestVideoSize(req, VIDEO_MODELS[canonical].defaultResolution);
   const uploaded = files || [];
   for (const file of uploaded) {
     if (file.field !== "input_reference") throw new Error("Unexpected file field: " + file.field);
@@ -196,23 +245,14 @@ export function parseTaskResult(_ctx, body) {
 export function extractUsageOnComplete(task, _result, body) {
   const facts = {};
   if (!object(body)) return null;
-  const seconds = body.seconds === undefined ? body.duration : body.seconds;
-  if (
-    (typeof seconds === "number" || (typeof seconds === "string" && seconds.trim())) &&
-    Number.isFinite(Number(seconds)) &&
-    Number(seconds) >= 0 &&
-    Number(seconds) <= 3600
-  )
-    facts.seconds = Number(seconds);
-  const canonical = MODEL_NAMES.find((name) => name.toLowerCase() === text(task.model).toLowerCase());
-  if (canonical && body.size !== undefined) {
-    try {
-      const output = videoSize(body.size);
-      if (MODEL_DEFINITIONS[canonical].resolutions.includes(output.resolution)) facts.resolution = output.resolution;
-    } catch (e) {
-      // Invalid upstream dimensions retain the frozen submission resolution.
-    }
+  // Providers can report measured zero or fractional seconds even though submissions require integers.
+  const reported = body.seconds === undefined ? body.duration : body.seconds;
+  if (typeof reported === "number" || text(reported)) {
+    const seconds = Number(reported);
+    if (Number.isFinite(seconds) && seconds >= 0 && seconds <= DURATION.max) facts.seconds = seconds;
   }
+  const size = parseVideoSize(text(body.size));
+  if (size && canonicalModel(text(task.model))) facts.resolution = size.resolution;
   return Object.keys(facts).length ? facts : null;
 }
 
@@ -236,29 +276,42 @@ function videoText(ctx) {
   return '<video controls src="' + url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + '"></video>';
 }
 
+function videoRequest(body) {
+  if (!body || (body.kind !== "json" && body.kind !== "multipart")) throw new Error("JSON or multipart body required");
+  if (body.kind === "json") return body.value;
+  const req = {};
+  for (const [name, values] of Object.entries(body.fields || {})) {
+    if (values.length !== 1) throw new Error(name + " must be provided once");
+    req[name] = values[0];
+  }
+  if (req.metadata !== undefined) req.metadata = multipartMetadata(req.metadata);
+  return req;
+}
+
+function responsesRequest(req) {
+  if (!object(req)) throw new Error("Request body must be an object");
+  if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
+  if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
+  const content = responsesContent(req.input);
+  const references = [req.input_reference, req.image].concat(req.images || []).filter((value) => value !== undefined);
+  const images = [];
+  for (const value of references.concat(content.images)) {
+    const image = text(value);
+    if (!image) throw new Error("Reference images must be non-empty URL strings");
+    if (!images.includes(image)) images.push(image);
+  }
+  if (images.length > 1) throw new Error("Only one input_reference is supported");
+  const normalized = { ...req, prompt: content.prompt || req.prompt };
+  if (images.length) normalized.input_reference = images[0];
+  return normalized;
+}
+
 export const protocols = {
   openai_video: {
     decodeRequest: function (ctx) {
-      if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-      if (ctx.body.kind === "json") {
-        if (object(ctx.body.value) && (ctx.body.value.image !== undefined || ctx.body.value.images !== undefined))
-          throw new Error("Use a single input_reference for OpenAI Video");
-        return normalizeRequest(ctx.body.value, ctx.model);
-      }
-      const req = {};
-      for (const [name, values] of Object.entries(ctx.body.fields || {})) {
-        if (values.length !== 1) throw new Error(name + " must be provided once");
-        req[name] = values[0];
-      }
-      if (req.image !== undefined || req.images !== undefined) throw new Error("Use a single input_reference for OpenAI Video");
-      if (req.metadata !== undefined) {
-        try {
-          req.metadata = JSON.parse(req.metadata);
-        } catch (e) {
-          throw new Error("metadata must be a JSON object string", { cause: e });
-        }
-      }
-      return normalizeRequest(req, ctx.model, ctx.body.files);
+      const req = videoRequest(ctx.body);
+      if (object(req) && (req.image !== undefined || req.images !== undefined)) throw new Error("Use a single input_reference for OpenAI Video");
+      return normalizeRequest(req, ctx.model, ctx.body.kind === "multipart" ? ctx.body.files : undefined);
     },
     render: function (_ctx, task) {
       // The host overwrites public identity and status and redacts inline video data.
@@ -268,39 +321,7 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!object(req)) throw new Error("Request body must be an object");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-      if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      const texts = [];
-      const images = [];
-      for (const image of [req.input_reference, req.image].concat(req.images || [])) {
-        if (image !== undefined) {
-          if (!text(image)) throw new Error("Reference images must be non-empty URL strings");
-          if (!images.includes(text(image))) images.push(text(image));
-        }
-      }
-      for (const item of typeof req.input === "string" ? [req.input] : req.input || []) {
-        if (typeof item === "string") {
-          texts.push(item);
-          continue;
-        }
-        if (!object(item)) continue;
-        const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-        for (const part of content) {
-          if (typeof part === "string") texts.push(part);
-          else if (object(part) && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-          else if (object(part) && ["input_image", "image_url"].includes(part.type)) {
-            const image = typeof part.image_url === "string" ? part.image_url : part.image_url && part.image_url.url;
-            if (!text(image)) throw new Error("Reference images must be non-empty URL strings");
-            if (!images.includes(text(image))) images.push(text(image));
-          }
-        }
-      }
-      if (images.length > 1) throw new Error("Only one input_reference is supported");
-      const normalized = Object.assign({}, req, { prompt: texts.filter((value) => text(value)).join("\n") || req.prompt });
-      if (images.length) normalized.input_reference = images[0];
-      return normalizeRequest(normalized, ctx.model);
+      return normalizeRequest(responsesRequest(ctx.body.value), ctx.model);
     },
     renderEvents: function (ctx, task, previousState) {
       const status = String(task.status || "UNKNOWN").toUpperCase();

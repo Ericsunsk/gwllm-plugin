@@ -51,9 +51,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the publication tools from this workflow commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
         with:
           ref: ${{ needs.check.outputs.revision }}
+          path: .release/source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -61,7 +67,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Prepare immutable source references and updated index
-        run: node scripts/prepare-release.mjs
+        env:
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: node scripts/prepare-release.mjs --source .release/source --revision "$REVISION"
       - name: Publish index atomically
         env:
           GH_TOKEN: ${{ github.token }}

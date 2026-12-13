@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 选择版本并安装、激活，再在渠道中绑定 `video-generation` 或 `openai-video`，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
 
-两个自定义插件共用九个公开模型 ID：`minimax-h3`（768P / 1080P / 1440P）、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime`。公开模型和分辨率由插件定义；各分辨率对应的上游模型 ID 在渠道中配置，上游 ID 保持原样。
+两个自定义插件共用九个公开模型 ID，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan` 和 `happywan-prime`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
 `video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置，均提供 480p、720p、768p、1080p、1440p 和 4K 六档，默认 720p。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
 
@@ -24,9 +24,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询和 `GET/HEAD /v1/videos/:id/content` 下载。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。JSON 和 multipart 图片上传使用同一请求校验。上游为厂商或另一 New API 网关时均使用这些标准路径；不会使用 `video-generation` 的 `/v1/videos/generations/:model` 接口。
 
-模型配置集中在 `plugins/openai-video/plugin.js` 的 `MODEL_DEFINITIONS`，自动生成模型、分辨率路由与每模型计费字段。新增模型只需修改该定义和对应回归用例，再递增插件版本。渠道绑定 `openai-video` 后，按公开模型和分辨率配置上游模型 ID；实际出站 `body.model` 使用该映射 ID。计费为 `seconds` 与 `resolution`，与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
+渠道绑定 `openai-video` 后，按公开模型和分辨率配置上游模型 ID，实际出站 `body.model` 使用该映射 ID。计费为 `seconds` 与 `resolution`，与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
-当前策略为缺省 5 秒、允许整数 1–3600 秒；这是安全校验范围，不代表供应商支持全部时长。`seconds` 和别名 `duration` 双写必须相同。分辨率选项按分辨率升序排列，H3 默认使用 768p，其他模型默认使用 720p。`size` 接受表内横竖尺寸或分辨率名，`resolution` 接受同样的归一化输入；同时提供时必须属于同一档位。出站始终发送明确的 `WxH`，保留所选横竖方向。缺省或仅给分辨率名时采用以下横向尺寸：
+当前策略为缺省 5 秒、允许整数 1–3600 秒，实际可用时长由供应商决定。`seconds` 和别名 `duration` 双写必须相同。`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。两个明确尺寸方向冲突时，请求会被拒绝。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
 
 | 分辨率 | 默认出站尺寸 |
 | ------ | ------------ |
@@ -41,7 +41,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 这些模型、时长和尺寸是本插件的可编辑配置，需目标供应商实际支持 OpenAI Videos 请求、任务对象及内容下载契约；尚未完成真实供应商端到端验证。官方 Sora 插件仍由主项目维护，本插件不包含 Sora 模型或其专用限制。
 
-截至 2026-11-17，公开市场快照 `c1f480b9bccec8a4c08158456816f90489db4c8c` 已发布 `openai-video@1.0.3` 和 `video-generation@2.0.3`，两者源码均固定到 `d395ff33964aa788bf53e95fe63c78c7c16eab6d`。本地源码版本为 `openai-video@1.0.4` 和 `video-generation@2.0.5`，尚未发布到市场。市场索引每个插件只保留当前已发布版本。
+截至 2026-12-14，公开市场快照 `c1f480b9bccec8a4c08158456816f90489db4c8c` 已发布 `openai-video@1.0.3` 和 `video-generation@2.0.3`，两者源码均固定到 `d395ff33964aa788bf53e95fe63c78c7c16eab6d`。本地源码版本为 `openai-video@1.0.5` 和 `video-generation@2.0.6`，尚未发布到市场。市场索引每个插件只保留当前已发布版本。
+
+`openai-video@1.0.5` 修复了同时指定分辨率名和像素尺寸时丢失竖屏方向的问题。`video-generation@2.0.6` 在完成结算时分别从 `output`、`result`、`video` 和响应顶层读取有效时长与分辨率。通过 OpenAI Videos multipart 同时提交 `input_reference` URL 和文件时，厂商与 `new_api` 上游均会收到两种参考图。
 
 `video-generation@2.0.4` 修复 `new_api` 上游的内容下载路径，改用宿主标准 `/v1/videos/:id/content`；带上传参考图的提交改为 JSON 文件占位符，由宿主内联后交给上游插件的 native JSON 解码，厂商上游仍使用 multipart。Veo 完成响应给出有效分辨率时，同时更新 `resolution` 和 `quality` 用量事实；分辨率缺失或无效时保留提交时的预留事实。
 
@@ -62,9 +64,13 @@ npm run check
 
 测试和契约校验全部在本仓库运行，不依赖主项目 checkout 或密钥。`contract/v1.schema.json` 和 `contract/v1.d.ts` 成对、逐字节复制自 `Ericsunsk/gwllm@1553a4b9821186f6f9e0964154576fe41ad02c51` 的 `docs/plugin-api/v1.schema.json` 和 `docs/plugin-api/v1.d.ts`，更新时应同步两份完整快照。Schema 校验和 Node hook 回归不替代实际宿主编译；支持基线的验证还需在锁定的宿主上执行真实 MoeJS 编译和协议烟测。计费数值字段描述遵循「计费对象 + 单价」，单位保留在 `unit`。
 
-源码放在 `plugins/<key>/plugin.js`，元数据以源码实际导出的 `meta` 为唯一来源。修改已发布插件必须递增 `meta.version`；禁止复用版本号修改内容。新增插件采用同一目录布局并补充行为回归。
+两个视频插件共用 `catalog/models.mjs` 中的公开模型 ID、系列和默认分辨率，以及 `catalog/resolutions.mjs` 中的分辨率与像素尺寸。`shared/video-input.mjs` 处理 Responses 文本和图片提取、multipart 元数据解析。各插件单独定义时长、计费和参考图规则。
 
-PR 和 main 的 CI 只验证。发布时在 GitHub Actions 手动运行 `Publish marketplace`，选择 main 中已经合并的完整 commit SHA（留空使用工作流提交）。工作流重新验证该 SHA，再原子更新 `marketplace` 分支的 `index.json`。索引每个插件只保留当前版本；已有当前版本的路径和 SHA256 保留，重复发布会移除旧版本条目，同版本不同内容直接失败。源文件 URL 固定到 40 位 commit SHA，不使用可变分支 URL。
+新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换两个 `plugin.js` 中标记的共享代码块。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
+
+市场发布和宿主加载使用独立的 `plugins/<key>/plugin.js`，元数据以该文件导出的 `meta` 为准。修改已发布插件必须递增 `meta.version`。新增插件采用同一目录布局并补充行为回归。
+
+PR 和 main 的 CI 只验证。发布时在 GitHub Actions 手动运行 `Publish marketplace`，选择 main 中已经合并的完整 commit SHA（留空使用工作流提交）。工作流重新验证所选提交，再用工作流所在提交的发布脚本核对 `marketplace` 分支中 `index.json` 的完整历史。每个插件按 SemVer 独立校验，低于历史最高版本或同一版本对应不同 SHA256 时，发布失败。相同版本、相同内容会沿用原路径和 SHA256。工作流原子更新索引，每个插件只列出当前版本，源文件 URL 固定到 40 位 commit SHA。
 
 本地预览发布（只准备本地分支，不推送）：
 

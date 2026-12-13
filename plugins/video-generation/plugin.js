@@ -1,78 +1,129 @@
 // Public profile names stay separate from the provider's model identifiers.
-const H3_MODEL = "minimax-h3";
-const SEEDANCE_2_MODEL = "seedance-2.0";
-const SEEDANCE_MODEL = "seedance-2.5";
-const VEO_MODEL = "veo-3.1";
-const WAN_MODEL = "wan-3.0";
-const HAPPYWAN_MODEL = "happywan";
-const RESOLUTION_LABELS = {
-  "480p": { en: "480P", zh: "480P" },
-  "720p": { en: "720P", zh: "720P" },
-  "768p": { en: "768P", zh: "768P" },
-  "1080p": { en: "1080P", zh: "1080P" },
-  "1440p": { en: "1440P", zh: "1440P" },
-  "4k": { en: "4K", zh: "4K" },
-};
-const RESOLUTIONS = Object.keys(RESOLUTION_LABELS);
-const MIN_SECONDS = 5;
-const MAX_SECONDS = 15;
-const DEFAULT_SECONDS = 5;
 
-const VIDEO_SECONDS_FIELD = {
-  type: "number",
-  unit: "second",
-  description: { en: "Video generation unit price", zh: "视频生成单价" },
+// BEGIN shared video definitions (npm run sync:catalog)
+
+const SEEDANCE = { family: "seedance", defaultResolution: "720p" };
+const WAN = { family: "wan", defaultResolution: "720p" };
+const VIDEO_MODELS = {
+  "minimax-h3": { family: "h3", defaultResolution: "768p" },
+  "seedance-2.0": SEEDANCE,
+  "seedance-2.0-fast": SEEDANCE,
+  "seedance-2.0-mini": SEEDANCE,
+  "seedance-2.5": SEEDANCE,
+  "veo-3.1": { family: "veo", defaultResolution: "720p" },
+  "wan-3.0": WAN,
+  "happywan": WAN,
+  "happywan-prime": WAN,
 };
-const VIDEO_RESOLUTION_FIELD = {
+const MODEL_NAMES = Object.keys(VIDEO_MODELS);
+
+function canonicalModel(name) {
+  const normalized = name.toLowerCase();
+  return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
+}
+
+const SECONDS_FIELD = { type: "number", unit: "second", description: { en: "Video generation unit price", zh: "视频生成单价" } };
+
+const RESOLUTION_DIMENSIONS = {
+  "480p": "854x480",
+  "720p": "1280x720",
+  "768p": "1280x768",
+  "1080p": "1920x1080",
+  "1440p": "2560x1440",
+  "4k": "3840x2160",
+};
+const RESOLUTIONS = Object.keys(RESOLUTION_DIMENSIONS);
+const RESOLUTION_FIELD = {
   enum: RESOLUTIONS,
   modelVariant: true,
-  enumLabels: RESOLUTION_LABELS,
+  enumLabels: Object.fromEntries(RESOLUTIONS.map((resolution) => [resolution, { en: resolution.toUpperCase(), zh: resolution.toUpperCase() }])),
   description: { en: "Output video resolution", zh: "输出视频分辨率" },
 };
 
-const WAN_PROFILE = { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p" };
-const PROFILES = {
-  [H3_MODEL]: { kind: "h3", resolutions: RESOLUTIONS, defaultResolution: "768p", seconds: [5, 15], requiresImages: true },
-  [SEEDANCE_2_MODEL]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
-  [`${SEEDANCE_2_MODEL}-fast`]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
-  [`${SEEDANCE_2_MODEL}-mini`]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
-  [SEEDANCE_MODEL]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
-  [VEO_MODEL]: { kind: "veo", resolutions: RESOLUTIONS, defaultResolution: "720p" },
-  [WAN_MODEL]: WAN_PROFILE,
-  [HAPPYWAN_MODEL]: WAN_PROFILE,
-  [`${HAPPYWAN_MODEL}-prime`]: WAN_PROFILE,
-};
-const MODEL_NAMES = Object.keys(PROFILES);
-
-function profileFor(model) {
-  const normalized = trimmed(model).toLowerCase();
-  const canonical = MODEL_NAMES.find((name) => name.toLowerCase() === normalized);
-  return canonical ? PROFILES[canonical] : null;
+function parseVideoSize(value) {
+  const normalized = value.toLowerCase();
+  for (const [resolution, dimensions] of Object.entries(RESOLUTION_DIMENSIONS)) {
+    if (normalized === resolution) return { resolution };
+    if (normalized === dimensions || normalized === dimensions.split("x").reverse().join("x")) return { resolution, dimensions: normalized };
+  }
+  return null;
 }
+
+function responsesContent(input) {
+  const texts = [];
+  const images = [];
+  const items = typeof input === "string" ? [input] : Array.isArray(input) ? input : [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      texts.push(item);
+      continue;
+    }
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
+    for (const part of content) {
+      if (typeof part === "string") texts.push(part);
+      else if (part && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
+      else if (part && ["input_image", "image_url"].includes(part.type)) {
+        const image = part.image_url;
+        images.push(image && typeof image === "object" ? image.url : image);
+      }
+    }
+  }
+  return { prompt: texts.filter((value) => value.trim()).join("\n"), images };
+}
+
+function multipartMetadata(value) {
+  try {
+    return JSON.parse(value);
+  } catch (e) {
+    throw new Error("metadata must be a JSON object string", { cause: e });
+  }
+}
+
+// END shared video definitions
+
+const H3_MODEL = "minimax-h3";
+const SECONDS_BY_FAMILY = {
+  h3: { min: 5, max: 15, default: 5 },
+  seedance: { fixed: 5 },
+};
+
+const PROFILES = Object.fromEntries(
+  MODEL_NAMES.map((name) => {
+    const model = VIDEO_MODELS[name];
+    return [name, { ...model, seconds: SECONDS_BY_FAMILY[model.family] }];
+  })
+);
 
 function modelSchema(model) {
   const profile = PROFILES[model];
   const schema = {};
-  if (profile.seconds) schema.seconds = VIDEO_SECONDS_FIELD;
-  if (profile.resolutions) {
-    const values = profile.resolutions;
-    const enumLabels = {};
-    for (const value of values) enumLabels[value] = VIDEO_RESOLUTION_FIELD.enumLabels[value];
-    schema.resolution = Object.assign({}, VIDEO_RESOLUTION_FIELD, { enum: values, enumLabels: enumLabels });
-  }
-  if (profile.kind === "veo")
-    schema.quality = { modelVariant: true, enum: profile.resolutions, description: { en: "Video generation quality", zh: "视频生成画质" } };
+  if (profile.seconds) schema.seconds = SECONDS_FIELD;
+  schema.resolution = RESOLUTION_FIELD;
+  if (profile.family === "veo") schema.quality = { modelVariant: true, enum: RESOLUTIONS, description: { en: "Video generation quality", zh: "视频生成画质" } };
   return schema;
 }
 
-function metaUsageExample(model) {
-  const profile = PROFILES[model];
+function usageFacts(profile, resolution, seconds) {
   const facts = {};
-  if (profile.seconds) facts.seconds = profile.seconds[0];
-  if (profile.resolutions) facts.resolution = profile.defaultResolution;
-  if (profile.kind === "veo") facts.quality = "720p";
-  return [{ label: model, facts: facts }];
+  if (profile.seconds && seconds !== undefined) facts.seconds = seconds;
+  if (resolution) {
+    facts.resolution = resolution;
+    if (profile.family === "veo") facts.quality = resolution;
+  }
+  return facts;
 }
+
+function defaultSeconds(rule) {
+  return rule.fixed ?? rule.default;
+}
+
+function defaultFacts(model) {
+  const profile = PROFILES[model];
+  return usageFacts(profile, profile.defaultResolution, profile.seconds && defaultSeconds(profile.seconds));
+}
+
+const h3Defaults = defaultFacts(H3_MODEL);
 
 export const meta = {
   apiVersion: 1,
@@ -82,15 +133,15 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.5",
+  version: "2.0.6",
   author: { name: "QuantumNous" },
   models: MODEL_NAMES,
-  modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, PROFILES[model].resolutions])),
+  modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
   usageSchema: modelSchema(H3_MODEL),
-  usageExamples: [{ label: "H3 768P 5s", facts: { seconds: 5, resolution: "768p" } }],
-  usageProfiles: MODEL_NAMES.map((model) => ({ models: [model], schema: modelSchema(model), examples: metaUsageExample(model) })),
+  usageExamples: [{ label: "H3 " + h3Defaults.resolution.toUpperCase() + " " + h3Defaults.seconds + "s", facts: h3Defaults }],
+  usageProfiles: MODEL_NAMES.map((model) => ({ models: [model], schema: modelSchema(model), examples: [{ label: model, facts: defaultFacts(model) }] })),
   routes: [
     { method: "POST", path: "/video-generation/v1/videos/generations/:model", type: "submit", decode: "createTask", render: "taskCreated" },
     { method: "GET", path: "/video-generation/v1/videos/:task_id", type: "query", render: "taskStatus" },
@@ -115,117 +166,80 @@ function apiRoot(ctx) {
 }
 
 function normalizeResolution(value) {
-  const raw = trimmed(value).toLowerCase().replace(/\s+/g, "");
+  const raw = trimmed(value).replace(/\s+/g, "");
   if (!raw) return "";
-  if (RESOLUTIONS.includes(raw)) return raw;
-  if (raw === "3840x2160" || raw === "2160x3840") return "4k";
-  if (raw === "1280x768" || raw === "768x1280") return "768p";
-  if (raw === "2560x1440" || raw === "1440x2560") return "1440p";
-  if (raw === "1920x1080" || raw === "1080x1920") return "1080p";
-  if (raw === "1280x720" || raw === "720x1280") return "720p";
-  if (raw === "854x480" || raw === "480x854") return "480p";
-  throw new Error("unsupported video resolution");
+  return parseVideoSize(raw)?.resolution ?? null;
 }
 
-function duration(value) {
-  if (value === undefined || value === null || value === "") return DEFAULT_SECONDS;
-  const seconds = Number(value);
-  if (!Number.isInteger(seconds) || seconds < MIN_SECONDS || seconds > MAX_SECONDS)
-    throw new Error("Video duration must be an integer between " + MIN_SECONDS + " and " + MAX_SECONDS + " seconds");
-  return seconds;
+function validSeconds(seconds, rule) {
+  if (rule.fixed !== undefined) return seconds === rule.fixed;
+  return Number.isInteger(seconds) && seconds >= rule.min && seconds <= rule.max;
 }
 
 function requestResolution(req) {
   const metadata = plainObject(req && req.metadata) || {};
-  return normalizeResolution((req && (req.resolution || req.size)) || metadata.resolution);
+  const resolution = normalizeResolution((req && (req.resolution || req.size)) || metadata.resolution);
+  if (resolution === null) throw new Error("unsupported video resolution");
+  return resolution;
 }
 
-function requestDuration(req) {
-  return duration(req && (req.duration !== undefined ? req.duration : req.seconds));
+function requestDuration(req, model, rule) {
+  if (!rule) return undefined;
+  const value = req.duration !== undefined ? req.duration : req.seconds;
+  if (value === undefined || value === null || value === "") return defaultSeconds(rule);
+  const seconds = Number(value);
+  if (validSeconds(seconds, rule)) return seconds;
+  if (rule.fixed !== undefined) throw new Error(model + " duration must be " + rule.fixed + " seconds");
+  throw new Error("Video duration must be an integer between " + rule.min + " and " + rule.max + " seconds");
 }
 
-function imageValues(req) {
-  const values = [];
-  for (const source of [req && req.input_reference, req && req.image].concat((req && req.images) || [])) {
-    const entries = Array.isArray(source) ? source : [source];
-    for (const entry of entries) {
-      if (entry && typeof entry === "object" ? entry.__fileRef : trimmed(entry)) values.push(entry);
-    }
-  }
-  return values;
-}
-
-function responsesInput(req) {
-  const texts = [];
+function generationInput(req) {
+  const content = responsesContent(req.input);
+  const prompt = trimmed(req.prompt) || content.prompt;
   const images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") texts.push(part);
-        else if (part && typeof part === "object" && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        else if (part && typeof part === "object" && ["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
+  for (const source of [req.input_reference, req.image].concat(req.images || [])) {
+    for (const value of Array.isArray(source) ? source : [source]) {
+      if (value && typeof value === "object" ? value.__fileRef : trimmed(value)) images.push(value);
     }
   }
-  return { prompt: texts.filter((text) => trimmed(text)).join("\n"), images: images };
+  for (const image of content.images) {
+    const url = trimmed(image);
+    if (url) images.push(url);
+  }
+  if (!prompt && !images.length) throw new Error("input is required");
+  return { prompt, images: images.filter((value, index) => images.indexOf(value) === index) };
 }
 
 function normalizeRequest(req, model, mappedModel) {
   const source = plainObject(req) || {};
-  const canonical = MODEL_NAMES.find((name) => name.toLowerCase() === trimmed(model).toLowerCase());
+  const canonical = canonicalModel(trimmed(model));
   const profile = canonical ? PROFILES[canonical] : null;
   if (!profile) throw new Error("unsupported video generation model");
-  const input = responsesInput(source);
-  const prompt = trimmed(source.prompt) || input.prompt;
-  const images = imageValues(source)
-    .concat(input.images)
-    .filter((value, index, all) => all.indexOf(value) === index);
-  if (!prompt && images.length === 0) throw new Error("input is required");
-  let resolution = requestResolution(source);
-  if (!resolution) resolution = profile.defaultResolution;
-  if (profile.resolutions && !profile.resolutions.includes(resolution)) throw new Error(model + " resolution must be one of " + profile.resolutions.join(", "));
-  if (profile.kind === "veo") {
+  const { prompt, images } = generationInput(source);
+  const resolution = requestResolution(source) || profile.defaultResolution;
+  if (profile.family === "veo") {
     const quality = trimmed(source.quality).toLowerCase() || resolution;
-    if (!profile.resolutions.includes(quality)) throw new Error("veo-3.1 quality must be one of " + profile.resolutions.join(", "));
-    if (resolution !== quality) throw new Error("veo-3.1 resolution must match quality");
+    if (!RESOLUTIONS.includes(quality)) throw new Error(canonical + " quality must be one of " + RESOLUTIONS.join(", "));
+    if (resolution !== quality) throw new Error(canonical + " resolution must match quality");
   }
-  if (profile.requiresImages && images.length === 0) throw new Error(model + " requires at least one reference image");
-  let seconds = profile.seconds ? requestDuration(source) : undefined;
-  if (profile.seconds && (seconds < profile.seconds[0] || seconds > profile.seconds[1]))
-    throw new Error(model + " duration must be between " + profile.seconds[0] + " and " + profile.seconds[1] + " seconds");
-  if (profile.seconds && profile.seconds.length === 1 && seconds !== profile.seconds[0])
-    throw new Error(model + " duration must be " + profile.seconds[0] + " seconds");
-  const body = { model: trimmed(mappedModel) || canonical, prompt: prompt };
-  if (seconds !== undefined) body.seconds = seconds;
-  if (profile.kind === "h3") body.size = resolution.toUpperCase();
-  else body.size = resolution;
-  if (profile.kind === "veo") body.quality = resolution;
+  if (profile.family === "h3" && !images.length) throw new Error(model + " requires at least one reference image");
+  const facts = usageFacts(profile, resolution, requestDuration(source, model, profile.seconds));
+  const body = { model: trimmed(mappedModel) || canonical, prompt };
+  if (facts.seconds !== undefined) body.seconds = facts.seconds;
+  body.size = profile.family === "h3" ? resolution.toUpperCase() : resolution;
+  if (facts.quality) body.quality = facts.quality;
   if (images.length) body.images = images;
   const metadata = plainObject(source.metadata);
   for (const key of ["aspect_ratio", "ratio", "seed"]) {
     if (source[key] !== undefined) body[key] = source[key];
     else if (metadata && metadata[key] !== undefined) body[key] = metadata[key];
   }
-  return {
-    model: canonical,
-    body: body,
-    resolution: resolution,
-    seconds: seconds,
-    quality: body.quality,
-    action: images.length ? "image_to_video" : "text_to_video",
-  };
+  return { model: canonical, body, facts, action: images.length ? "image_to_video" : "text_to_video" };
+}
+
+function submitIntent(req, model, mappedModel) {
+  const request = normalizeRequest(req, model, mappedModel);
+  return { kind: "submit", model: request.model, modelVariant: request.facts.resolution, action: request.action, requestBody: request.body };
 }
 
 function taskID(body) {
@@ -251,23 +265,24 @@ function responseVideoURL(body) {
   );
 }
 
-function responseFacts(body, task) {
-  const source = plainObject(body && (body.output || body.result || body.video)) || body || {};
-  const result = {};
-  const seconds = Number(source.duration || source.seconds || source.output_seconds || (body && body.duration));
-  const profile = profileFor(task && (task.model || task.upstreamModel));
-  if (profile && profile.seconds && Number.isInteger(seconds) && seconds >= profile.seconds[0] && seconds <= profile.seconds[profile.seconds.length - 1])
-    result.seconds = seconds;
-  try {
-    const resolution = normalizeResolution(source.resolution || (body && body.resolution) || source.size || (body && body.size));
-    if (resolution && profile && profile.resolutions && profile.resolutions.includes(resolution)) {
-      result.resolution = resolution;
-      if (profile.kind === "veo") result.quality = resolution;
+function completedSeconds(sources, limits) {
+  for (const source of sources) {
+    for (const value of [source.duration, source.seconds, source.output_seconds]) {
+      if (typeof value !== "number" && typeof value !== "string") continue;
+      const seconds = Number(value);
+      if (validSeconds(seconds, limits)) return seconds;
     }
-  } catch (e) {
-    // Keep the submission estimate when the vendor omits or changes the field.
   }
-  return result;
+}
+
+function completedResolution(sources) {
+  for (const field of ["resolution", "size"]) {
+    for (const source of sources) {
+      if (typeof source[field] !== "string") continue;
+      const resolution = normalizeResolution(source[field]);
+      if (resolution) return resolution;
+    }
+  }
 }
 
 function contentText(ctx) {
@@ -278,22 +293,14 @@ function contentText(ctx) {
   return '<video controls src="' + escaped + '"></video>';
 }
 
-function nativeBody(ctx) {
-  if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-  const body = plainObject(ctx.body.value);
-  if (!body) throw new Error("request body must be an object");
-  const model = trimmed((ctx.params || {}).model) || trimmed(body.model);
-  if (!model) throw new Error("model is required");
-  const canonical = MODEL_NAMES.find((name) => name.toLowerCase() === model.toLowerCase()) || "";
-  if (!canonical) throw new Error("unsupported video generation model");
-  return { model: canonical, upstreamModel: model, body: body };
-}
-
 export const native = {
   createTask: function (ctx) {
-    const nativeRequest = nativeBody(ctx);
-    const normalized = normalizeRequest(nativeRequest.body, nativeRequest.model, nativeRequest.upstreamModel);
-    return { kind: "submit", model: nativeRequest.model, modelVariant: normalized.resolution, action: normalized.action, requestBody: normalized.body };
+    if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
+    const body = plainObject(ctx.body.value);
+    if (!body) throw new Error("request body must be an object");
+    const model = trimmed((ctx.params || {}).model) || trimmed(body.model);
+    if (!model) throw new Error("model is required");
+    return submitIntent(body, model, model);
   },
   taskCreated: function (_ctx, task) {
     return Object.assign({}, plainObject(task.data) || {}, { id: task.task_id });
@@ -337,7 +344,7 @@ export function buildSubmitRequest(ctx) {
   return {
     url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(model),
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
+    headers: { "Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + ctx.apiKey },
     body: body,
     action: request.action,
   };
@@ -354,11 +361,7 @@ export function parseSubmitResponse(_ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  const request = normalizeRequest(ctx.requestBody || {}, ctx.model || H3_MODEL, ctx.upstreamModel);
-  const facts = { resolution: request.resolution };
-  if (request.seconds !== undefined) facts.seconds = request.seconds;
-  if (request.quality !== undefined) facts.quality = request.quality;
-  return facts;
+  return normalizeRequest(ctx.requestBody || {}, ctx.model || H3_MODEL, ctx.upstreamModel).facts;
 }
 
 export function buildQueryRequest(ctx) {
@@ -395,12 +398,47 @@ export function buildContentRequest(ctx) {
   };
 }
 
-export function extractUsageOnComplete(_task, _taskResult, body) {
-  const facts = responseFacts(body, _task);
+export function extractUsageOnComplete(task, _taskResult, body) {
+  const model = canonicalModel(trimmed(task && (task.model || task.upstreamModel)));
+  if (!model || !plainObject(body)) return null;
+  const profile = PROFILES[model];
+  const sources = [body.output, body.result, body.video, body].filter(plainObject);
+  const seconds = profile.seconds && completedSeconds(sources, profile.seconds);
+  const facts = usageFacts(profile, completedResolution(sources), seconds);
   return Object.keys(facts).length ? facts : null;
 }
 
+function videoRequest(body) {
+  if (!body || (body.kind !== "json" && body.kind !== "multipart")) throw new Error("JSON or multipart body required");
+  if (body.kind === "json") {
+    if (!plainObject(body.value)) throw new Error("JSON object required");
+    return body.value;
+  }
+  const req = {};
+  for (const [name, values] of Object.entries(body.fields || {})) {
+    if (values.length > 1) throw new Error(name + " must be provided once");
+    req[name] = values[0];
+  }
+  const references = req.input_reference ? [req.input_reference] : [];
+  for (const file of body.files || []) {
+    if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
+    references.push({ __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 });
+  }
+  if (references.length) req.input_reference = references;
+  if (req.metadata !== undefined) {
+    req.metadata = multipartMetadata(req.metadata);
+    if (!plainObject(req.metadata)) throw new Error("metadata must be a JSON object string");
+  }
+  return req;
+}
+
 export const protocols = {
+  openai_video: {
+    decodeRequest: function (ctx) {
+      return submitIntent(videoRequest(ctx.body), ctx.model, ctx.upstreamModel);
+    },
+    render: openaiVideoRenderer,
+  },
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
@@ -409,8 +447,7 @@ export const protocols = {
       const model = trimmed(ctx.model) || trimmed(req.model) || trimmed(ctx.upstreamModel);
       if (!model) throw new Error("model is required");
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-      const normalized = normalizeRequest(req, model, ctx.upstreamModel);
-      return { kind: "submit", model: normalized.model, modelVariant: normalized.resolution, action: normalized.action, requestBody: normalized.body };
+      return submitIntent(req, model, ctx.upstreamModel);
     },
     renderEvents: function (ctx, task, previousState) {
       const status = String(task.status || "UNKNOWN").toUpperCase();
@@ -444,7 +481,7 @@ export const protocols = {
   },
 };
 
-const openaiVideoRenderer = function (task) {
+function openaiVideoRenderer(_ctx, task) {
   const statuses = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
   const output = {
     id: task.task_id,
@@ -457,43 +494,4 @@ const openaiVideoRenderer = function (task) {
   if (task.finished_at || task.updated_at) output.completed_at = Number(task.finished_at || task.updated_at);
   if (task.status === "FAILURE") output.error = { code: "video_generation_failed", message: task.fail_reason || "video generation failed" };
   return output;
-};
-
-protocols.openai_video = {
-  decodeRequest: function (ctx) {
-    if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-    let req;
-    if (ctx.body.kind === "json") {
-      req = plainObject(ctx.body.value);
-      if (!req) throw new Error("JSON object required");
-    } else {
-      req = {};
-      const fields = ctx.body.fields || {};
-      for (const name of Object.keys(fields)) {
-        if (fields[name].length > 1) throw new Error(name + " must be provided once");
-        req[name] = fields[name][0];
-      }
-      const files = ctx.body.files || [];
-      const references = [];
-      for (const file of files) {
-        if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-        references.push({ __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 });
-      }
-      if (references.length) req.input_reference = references;
-      if (req.metadata !== undefined) {
-        try {
-          req.metadata = JSON.parse(req.metadata);
-        } catch (e) {
-          throw new Error("metadata must be a JSON object string", { cause: e });
-        }
-        if (!plainObject(req.metadata)) throw new Error("metadata must be a JSON object string");
-      }
-    }
-    const model = ctx.model;
-    const normalized = normalizeRequest(req, model, ctx.upstreamModel);
-    return { kind: "submit", model: normalized.model, modelVariant: normalized.resolution, action: normalized.action, requestBody: normalized.body };
-  },
-  render: function (_ctx, task) {
-    return openaiVideoRenderer(task);
-  },
-};
+}

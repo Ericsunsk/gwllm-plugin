@@ -60,3 +60,29 @@ test("republishing a legacy index prunes old versions and preserves the current 
   assert.equal(previous.plugins[0].versions.length, 2);
   assert.throws(() => buildIndex([{ ...plugin, source: Buffer.from("changed") }], previous, repository, revision), /bump meta.version/);
 });
+
+test("marketplace versions advance in SemVer order, including prereleases", () => {
+  const versions = ["2.0.9", "2.0.10-rc.2", "2.0.10-rc.10", "2.0.10"];
+  let previous = null;
+  let last;
+  for (const version of versions) {
+    const current = { ...plugin, meta: { ...meta, version } };
+    const next = buildIndex([current], previous, repository, revision);
+    assert.equal(next.plugins[0].latest, version);
+    if (last) assert.throws(() => buildIndex([last], next, repository, revision), /downgrade/);
+    previous = next;
+    last = current;
+  }
+});
+
+test("pruned releases still constrain versions and preserve their immutable references per plugin", () => {
+  const published = buildIndex([plugin], null, repository, revision);
+  const other = { ...plugin, meta: { ...meta, key: "other", version: "1.0.0" }, relativePath: "plugins/other/plugin.js" };
+  const previous = buildIndex([other], null, repository, revision);
+  const rebuild = (candidate) => buildIndex([candidate, other], previous, repository, "b".repeat(40), [published]);
+  assert.throws(() => rebuild({ ...plugin, meta: { ...meta, version: "1.0.0" } }), /downgrade/);
+  assert.throws(() => rebuild({ ...plugin, source: Buffer.from("changed") }), /bump meta.version/);
+  assert.deepEqual(rebuild(plugin).plugins, [previous.plugins[0], published.plugins[0]]);
+  const conflict = buildIndex([{ ...plugin, source: Buffer.from("changed") }], null, repository, revision);
+  assert.throws(() => buildIndex([plugin], published, repository, revision, [conflict]), /conflicting/i);
+});
