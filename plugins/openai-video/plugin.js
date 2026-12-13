@@ -3,8 +3,8 @@
 
 // BEGIN shared video definitions (npm run sync:catalog)
 
-const SEEDANCE = { family: "seedance", defaultResolution: "720p" };
-const WAN = { family: "wan", defaultResolution: "720p" };
+const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
+const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
 const VIDEO_MODELS = {
   "minimax-h3": { family: "h3", defaultResolution: "768p" },
   "seedance-2.0": SEEDANCE,
@@ -19,7 +19,8 @@ const VIDEO_MODELS = {
 const MODEL_NAMES = Object.keys(VIDEO_MODELS);
 
 function canonicalModel(name) {
-  const normalized = name.toLowerCase();
+  if (typeof name !== "string") return undefined;
+  const normalized = name.trim().toLowerCase();
   return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
 }
 
@@ -42,7 +43,8 @@ const RESOLUTION_FIELD = {
 };
 
 function parseVideoSize(value) {
-  const normalized = value.toLowerCase();
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
   for (const [resolution, dimensions] of Object.entries(RESOLUTION_DIMENSIONS)) {
     if (normalized === resolution) return { resolution };
     if (normalized === dimensions || normalized === dimensions.split("x").reverse().join("x")) return { resolution, dimensions: normalized };
@@ -57,6 +59,7 @@ function plainObject(value) {
 function responsesContent(input) {
   const texts = [];
   const images = [];
+  let hasInvalidImage = false;
   const items = typeof input === "string" ? [input] : Array.isArray(input) ? input : [];
   for (const item of items) {
     if (typeof item === "string") {
@@ -70,11 +73,14 @@ function responsesContent(input) {
       else if (part && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
       else if (part && ["input_image", "image_url"].includes(part.type)) {
         const image = part.image_url;
-        images.push(image && typeof image === "object" ? image.url : image);
+        const value = typeof image === "string" ? image : image?.url;
+        const url = typeof value === "string" ? value.trim() : "";
+        if (url) images.push(url);
+        else hasInvalidImage = true;
       }
     }
   }
-  return { prompt: texts.filter((value) => value.trim()).join("\n"), images };
+  return { prompt: texts.filter((value) => value.trim()).join("\n"), images, hasInvalidImage };
 }
 
 function multipartMetadata(value) {
@@ -90,21 +96,27 @@ function videoArtifacts(task) {
 }
 
 function videoContentRequest(ctx) {
-  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+  if (ctx?.artifactKey !== "video") throw new Error("artifact_not_found");
+  const method = ctx.clientRequest?.method;
+  if (method !== "GET" && method !== "HEAD") throw new Error("Unsupported content method");
+  if (typeof ctx.baseUrl !== "string" || !ctx.baseUrl.trim()) throw new Error("Video content requires baseUrl");
+  if (typeof ctx.upstreamTaskId !== "string" || !ctx.upstreamTaskId.trim()) throw new Error("Video content requires upstreamTaskId");
   return {
-    url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
-    method: ctx.clientRequest.method,
+    url: ctx.baseUrl.trim() + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
+    method,
     headers: { Authorization: "Bearer " + ctx.apiKey },
   };
 }
 
-function videoResponseRenderer(vendor) {
-  const openai = vendor === "openai-video";
+function videoResponseRenderer({ vendor, normalizeUrl, repeatedSuccess, artifactUnavailable, taskFailed }) {
+  function videoUrl(ctx) {
+    const url = normalizeUrl(ctx?.artifacts?.video?.url);
+    if (!url) throw new Error(artifactUnavailable);
+    return url;
+  }
 
   function videoText(ctx) {
-    const value = ctx?.artifacts?.video?.url;
-    const url = openai && typeof value !== "string" ? "" : String(value || "").trim();
-    if (!url) throw new Error(openai ? "Video artifact is unavailable" : "video artifact is unavailable");
+    const url = videoUrl(ctx);
     const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     return '<video controls src="' + escaped + '"></video>';
   }
@@ -116,12 +128,14 @@ function videoResponseRenderer(vendor) {
     const state = { status, progress };
     const repeated = previousState?.status === status;
     if (status === "SUCCESS") {
-      // Video Generation also validates the artifact on a repeated success.
-      const data = repeated && openai ? undefined : videoText(ctx);
-      return { events: repeated ? [] : [{ type: "output", data }], state, done: true };
+      if (repeated) {
+        if (repeatedSuccess === "validate-artifact") videoUrl(ctx);
+        return { events: [], state, done: true };
+      }
+      return { events: [{ type: "output", data: videoText(ctx) }], state, done: true };
     }
     if (status === "FAILURE") {
-      const message = task.fail_reason || (openai ? "Task failed" : "task failed");
+      const message = task.fail_reason || taskFailed;
       return { events: [{ type: "error", code: "task_failed", message }], state, done: true };
     }
     if (repeated && previousState.progress === progress) return { events: [], state, done: false };
@@ -170,7 +184,7 @@ function text(value) {
 }
 
 function videoSize(value) {
-  const size = parseVideoSize(text(value));
+  const size = parseVideoSize(value);
   if (!size) throw new Error("Unsupported video size or resolution");
   return size;
 }
@@ -203,7 +217,7 @@ function parseSeconds(value) {
 
 function normalizeRequest(req, model, files) {
   if (!plainObject(req)) throw new Error("Request body must be an object");
-  const canonical = canonicalModel(text(model));
+  const canonical = canonicalModel(model);
   if (!canonical) throw new Error("Unsupported OpenAI Video model");
   for (const key of UNSUPPORTED_PARAMETERS) {
     if (req[key] !== undefined) throw new Error("Unsupported generation parameter: " + key);
@@ -309,18 +323,13 @@ export function extractUsageOnComplete(task, _result, body) {
     const seconds = Number(reported);
     if (Number.isFinite(seconds) && seconds >= 0 && seconds <= DURATION.max) facts.seconds = seconds;
   }
-  const size = parseVideoSize(text(body.size));
-  if (size && canonicalModel(text(task.model))) facts.resolution = size.resolution;
+  const size = parseVideoSize(body.size);
+  if (size && canonicalModel(task?.model)) facts.resolution = size.resolution;
   return Object.keys(facts).length ? facts : null;
 }
 
 export const listArtifacts = videoArtifacts;
-
-export function buildContentRequest(ctx) {
-  const request = videoContentRequest(ctx);
-  if (request.method !== "GET" && request.method !== "HEAD") throw new Error("Unsupported content method");
-  return request;
-}
+export const buildContentRequest = videoContentRequest;
 
 function videoRequest(body) {
   if (!body || (body.kind !== "json" && body.kind !== "multipart")) throw new Error("JSON or multipart body required");
@@ -339,14 +348,13 @@ function responsesRequest(req) {
   if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
   if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
   const content = responsesContent(req.input);
-  const references = [req.input_reference, req.image].concat(req.images || []).filter((value) => value !== undefined);
-  const images = [];
-  for (const value of references.concat(content.images)) {
-    const image = text(value);
-    if (!image) throw new Error("Reference images must be non-empty URL strings");
-    if (!images.includes(image)) images.push(image);
-  }
-  if (images.length > 1) throw new Error("Only one input_reference is supported");
+  const references = [req.input_reference, req.image]
+    .concat(req.images || [])
+    .filter((value) => value !== undefined)
+    .map(text);
+  if (content.hasInvalidImage || references.includes("")) throw new Error("Reference images must be non-empty URL strings");
+  const images = references.concat(content.images);
+  if (images.some((image) => image !== images[0])) throw new Error("Only one input_reference is supported");
   const normalized = { ...req, prompt: content.prompt || req.prompt };
   if (images.length) normalized.input_reference = images[0];
   return normalized;
@@ -369,6 +377,12 @@ export const protocols = {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
       return normalizeRequest(responsesRequest(ctx.body.value), ctx.model);
     },
-    ...videoResponseRenderer(meta.key),
+    ...videoResponseRenderer({
+      vendor: meta.key,
+      normalizeUrl: text,
+      repeatedSuccess: "ignore",
+      artifactUnavailable: "Video artifact is unavailable",
+      taskFailed: "Task failed",
+    }),
   },
 };

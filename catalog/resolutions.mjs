@@ -15,7 +15,8 @@ export const RESOLUTION_FIELD = {
 };
 
 export function parseVideoSize(value) {
-  const normalized = value.toLowerCase();
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
   for (const [resolution, dimensions] of Object.entries(RESOLUTION_DIMENSIONS)) {
     if (normalized === resolution) return { resolution };
     if (normalized === dimensions || normalized === dimensions.split("x").reverse().join("x")) return { resolution, dimensions: normalized };

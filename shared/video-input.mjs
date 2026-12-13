@@ -5,6 +5,7 @@ export function plainObject(value) {
 export function responsesContent(input) {
   const texts = [];
   const images = [];
+  let hasInvalidImage = false;
   const items = typeof input === "string" ? [input] : Array.isArray(input) ? input : [];
   for (const item of items) {
     if (typeof item === "string") {
@@ -18,11 +19,14 @@ export function responsesContent(input) {
       else if (part && ["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
       else if (part && ["input_image", "image_url"].includes(part.type)) {
         const image = part.image_url;
-        images.push(image && typeof image === "object" ? image.url : image);
+        const value = typeof image === "string" ? image : image?.url;
+        const url = typeof value === "string" ? value.trim() : "";
+        if (url) images.push(url);
+        else hasInvalidImage = true;
       }
     }
   }
-  return { prompt: texts.filter((value) => value.trim()).join("\n"), images };
+  return { prompt: texts.filter((value) => value.trim()).join("\n"), images, hasInvalidImage };
 }
 
 export function multipartMetadata(value) {

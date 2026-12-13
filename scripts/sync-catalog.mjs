@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { createScript } from "node:vm";
 
 const { values } = parseArgs({ options: { check: { type: "boolean" } } });
 const root = new URL("../", import.meta.url);
@@ -11,7 +12,10 @@ const modules = ["catalog/models.mjs", "catalog/resolutions.mjs", "shared/video-
 const blocks = await Promise.all(
   modules.map(async (path) => {
     const source = await readFile(new URL(path, root), "utf8");
-    return source.replace(/^export (?=const |function )/gm, "").trimEnd();
+    const block = source.replace(/^export (?=const |function )/gm, "").trimEnd();
+    // Parse without executing. A standalone script rejects any remaining module declarations.
+    createScript(block, { filename: path });
+    return block;
   })
 );
 const definitions = [begin, ...blocks, end].join("\n\n");

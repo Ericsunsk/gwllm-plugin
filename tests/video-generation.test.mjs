@@ -131,10 +131,21 @@ test("H3 settles duration and resolution independently across nested and top-lev
   }
 });
 
+test("model and resolution fallbacks reject non-string values before coercion", () => {
+  for (const decode of [surfaces.native, surfaces.responses]) {
+    assert.throws(() => decode({ prompt: "p", model: ["happywan"] }, ""), /unsupported video generation model/);
+    assert.throws(() => decode({ prompt: "p", metadata: { resolution: ["720p"] } }, "happywan"), /unsupported video resolution/);
+    assert.throws(() => decode({ prompt: "p", quality: ["720p"] }, "veo-3.1"), /quality must be one of/);
+    assert.equal(decode({ prompt: "p", size: " 1080 x 1920 " }, "happywan").modelVariant, "1080p");
+  }
+  assert.equal(plugin.extractUsageOnComplete({ model: { toString: null } }, {}, { size: "720p" }), null);
+});
+
 test("resolution precedence is identical for routing and usage", () => {
   for (const decode of Object.values(surfaces)) {
     for (const [body, resolution] of [
       [{ metadata: { resolution: "1080p" } }, "1080p"],
+      [{ size: "  " }, "720p"],
       [{ resolution: "720p", metadata: { resolution: "1080p" } }, "720p"],
       [{ size: "480p", metadata: { resolution: "1080p" } }, "480p"],
     ]) {

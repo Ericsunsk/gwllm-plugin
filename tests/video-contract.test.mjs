@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { canonicalModel } from "../catalog/models.mjs";
+import { parseVideoSize } from "../catalog/resolutions.mjs";
 import * as openaiVideo from "../plugins/openai-video/plugin.js";
 import * as videoGeneration from "../plugins/video-generation/plugin.js";
+import { responsesContent } from "../shared/video-input.mjs";
 import { videoRequests } from "./video-requests.mjs";
 
 const models = ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0", "happywan", "happywan-prime"];
@@ -21,6 +24,25 @@ const sizes = Object.entries(dimensions).flatMap(([resolution, landscape]) => {
     resolution,
     pixels: size === portrait ? portrait : landscape,
   }));
+});
+
+test("catalog lookups trim strings and treat other types as unsupported", () => {
+  assert.equal(canonicalModel("  HappyWan "), "happywan");
+  assert.deepEqual(parseVideoSize(" 720X1280 "), { resolution: "720p", dimensions: "720x1280" });
+  for (const value of [undefined, null, 720, false, ["720p"], { toString: null }]) {
+    assert.equal(canonicalModel(value), undefined);
+    assert.equal(parseVideoSize(value), null);
+  }
+});
+
+test("Responses keeps valid image URLs and applies each plugin's invalid image policy", () => {
+  const url = "https://cdn.example/valid.jpg";
+  for (const image_url of [undefined, {}, " ", { url: [url] }, { url: { toString: null } }]) {
+    const input = ["p", { type: "input_image", image_url }, { type: "image_url", image_url: { url } }];
+    assert.deepEqual(responsesContent(input).images, [url]);
+    assert.throws(() => videoRequests(openaiVideo, "happywan").responses({ input }), /Reference images must be non-empty URL strings/);
+    assert.deepEqual(videoRequests(videoGeneration, "happywan").responses({ input }).requestBody.images, [url]);
+  }
 });
 
 test("Responses preserves each plugin's prompt priority and image limits for mixed input", () => {
@@ -58,12 +80,44 @@ for (const plugin of [openaiVideo, videoGeneration]) {
     const upstreamModel = "Vendor/MiniMax-H3_Wan3.0";
     for (const decode of Object.values(surfaces)) {
       assert.throws(() => decode({ prompt: "p" }, "wan3.0"), /unsupported .*model/i);
+      assert.throws(() => decode({ prompt: "p" }, ["happywan"]), /unsupported .*model/i);
+      assert.throws(() => decode({ prompt: "p" }, { toString: null }), /unsupported .*model/i);
+      assert.equal(decode({ prompt: "p", size: " 1080P " }, " HappyWan ").modelVariant, "1080p");
       assert.equal(decode({ prompt: "p" }, "wan-3.0").model, "wan-3.0");
       const intent = decode({ prompt: "p", input_reference: "https://cdn.example/ref.jpg" }, "MINIMAX-H3");
       assert.equal(intent.model, "minimax-h3");
       const request = plugin.buildSubmitRequest({ ...upstream, model: intent.model, upstreamModel, requestBody: intent.requestBody });
       assert.equal(request.body.model, upstreamModel);
       if (plugin === videoGeneration) assert.match(request.url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
+    }
+  });
+
+  test(`${meta.key} rejects malformed requests consistently at decode, submission and billing`, () => {
+    const model = "happywan";
+    const missing = plugin === openaiVideo ? /Request body must be an object/ : /input is required/;
+    assert.throws(() => plugin.buildSubmitRequest({ model }), missing);
+    assert.throws(() => plugin.extractUsage({ model }), missing);
+    const unsupported = /unsupported video (size|resolution)/i;
+    for (const value of [null, 0, false, ["720p"], { toString: null }]) {
+      for (const field of ["size", "resolution"]) {
+        const requestBody = { prompt: "p", [field]: value };
+        const ctx = { ...upstream, model, requestBody };
+        assert.throws(() => surfaces.video(requestBody, model), unsupported);
+        assert.throws(() => surfaces.responses(requestBody, model), unsupported);
+        assert.throws(() => plugin.buildSubmitRequest(ctx), unsupported);
+        assert.throws(() => plugin.extractUsage(ctx), unsupported);
+      }
+    }
+  });
+
+  test(`${meta.key} rejects incomplete video download requests`, () => {
+    const ctx = { ...upstream, artifactKey: "video", upstreamTaskId: "id", clientRequest: { method: "GET" } };
+    for (const clientRequest of [undefined, {}, { method: "POST" }]) {
+      assert.throws(() => plugin.buildContentRequest({ ...ctx, clientRequest }), /Unsupported content method/);
+    }
+    for (const value of [undefined, "   ", { toString: null }]) {
+      assert.throws(() => plugin.buildContentRequest({ ...ctx, baseUrl: value }), /baseUrl/);
+      assert.throws(() => plugin.buildContentRequest({ ...ctx, upstreamTaskId: value }), /upstreamTaskId/);
     }
   });
 

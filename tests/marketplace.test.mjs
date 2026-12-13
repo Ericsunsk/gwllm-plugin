@@ -5,12 +5,30 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildIndex } from "../scripts/build-index.mjs";
 import { loadPlugins } from "../scripts/plugins.mjs";
+import { readReleaseHistory } from "../scripts/release-history.mjs";
 
 const plugins = await loadPlugins(fileURLToPath(new URL("../", import.meta.url)));
 const plugin = plugins.find(({ meta }) => meta.key === "video-generation");
 const { meta, source } = plugin;
 const repository = "Ericsunsk/gwllm-plugin";
 const revision = "a".repeat(40);
+
+test("an unreadable marketplace index identifies the revision and preserves the cause", () => {
+  const missing = new Error("index.json does not exist");
+  const noIndex = () => {
+    throw missing;
+  };
+  assert.throws(() => readReleaseHistory(noIndex), { message: /marketplace.*HEAD:index\.json/, cause: missing });
+
+  const corruptHistory = (command, ref) => {
+    if (command === "log") return revision;
+    return ref === "HEAD:index.json" ? '{"indexVersion":1,"plugins":[]}' : "invalid JSON";
+  };
+  assert.throws(
+    () => readReleaseHistory(corruptHistory),
+    (error) => error.message.includes(`${revision}:index.json`) && error.cause instanceof SyntaxError
+  );
+});
 
 test("index v1 publishes both plugins with their actual metadata, SHA256 and immutable source URL", async () => {
   const index = buildIndex(plugins, null, repository, revision);

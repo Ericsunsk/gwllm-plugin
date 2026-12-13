@@ -2,12 +2,18 @@ import semver from "semver";
 
 // The public index lists only the latest version. Older commits retain the release hashes.
 export function readReleaseHistory(git) {
-  const previous = JSON.parse(git("show", "HEAD:index.json"));
+  function readIndex(ref) {
+    const path = `${ref}:index.json`;
+    try {
+      return JSON.parse(git("show", path));
+    } catch (cause) {
+      throw new Error(`Cannot read marketplace index at ${path}`, { cause });
+    }
+  }
+
+  const previous = readIndex("HEAD");
   const commits = git("log", "--format=%H", "--diff-filter=d", "--skip=1", "--", "index.json");
-  const history = commits
-    .split("\n")
-    .filter(Boolean)
-    .map((sha) => JSON.parse(git("show", `${sha}:index.json`)));
+  const history = commits.split("\n").filter(Boolean).map(readIndex);
   return { previous, history };
 }
 

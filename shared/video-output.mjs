@@ -3,21 +3,27 @@ export function videoArtifacts(task) {
 }
 
 export function videoContentRequest(ctx) {
-  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+  if (ctx?.artifactKey !== "video") throw new Error("artifact_not_found");
+  const method = ctx.clientRequest?.method;
+  if (method !== "GET" && method !== "HEAD") throw new Error("Unsupported content method");
+  if (typeof ctx.baseUrl !== "string" || !ctx.baseUrl.trim()) throw new Error("Video content requires baseUrl");
+  if (typeof ctx.upstreamTaskId !== "string" || !ctx.upstreamTaskId.trim()) throw new Error("Video content requires upstreamTaskId");
   return {
-    url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
-    method: ctx.clientRequest.method,
+    url: ctx.baseUrl.trim() + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
+    method,
     headers: { Authorization: "Bearer " + ctx.apiKey },
   };
 }
 
-export function videoResponseRenderer(vendor) {
-  const openai = vendor === "openai-video";
+export function videoResponseRenderer({ vendor, normalizeUrl, repeatedSuccess, artifactUnavailable, taskFailed }) {
+  function videoUrl(ctx) {
+    const url = normalizeUrl(ctx?.artifacts?.video?.url);
+    if (!url) throw new Error(artifactUnavailable);
+    return url;
+  }
 
   function videoText(ctx) {
-    const value = ctx?.artifacts?.video?.url;
-    const url = openai && typeof value !== "string" ? "" : String(value || "").trim();
-    if (!url) throw new Error(openai ? "Video artifact is unavailable" : "video artifact is unavailable");
+    const url = videoUrl(ctx);
     const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     return '<video controls src="' + escaped + '"></video>';
   }
@@ -29,12 +35,14 @@ export function videoResponseRenderer(vendor) {
     const state = { status, progress };
     const repeated = previousState?.status === status;
     if (status === "SUCCESS") {
-      // Video Generation also validates the artifact on a repeated success.
-      const data = repeated && openai ? undefined : videoText(ctx);
-      return { events: repeated ? [] : [{ type: "output", data }], state, done: true };
+      if (repeated) {
+        if (repeatedSuccess === "validate-artifact") videoUrl(ctx);
+        return { events: [], state, done: true };
+      }
+      return { events: [{ type: "output", data: videoText(ctx) }], state, done: true };
     }
     if (status === "FAILURE") {
-      const message = task.fail_reason || (openai ? "Task failed" : "task failed");
+      const message = task.fail_reason || taskFailed;
       return { events: [{ type: "error", code: "task_failed", message }], state, done: true };
     }
     if (repeated && previousState.progress === progress) return { events: [], state, done: false };

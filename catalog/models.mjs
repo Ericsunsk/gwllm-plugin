@@ -1,5 +1,5 @@
-const SEEDANCE = { family: "seedance", defaultResolution: "720p" };
-const WAN = { family: "wan", defaultResolution: "720p" };
+const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
+const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
 export const VIDEO_MODELS = {
   "minimax-h3": { family: "h3", defaultResolution: "768p" },
   "seedance-2.0": SEEDANCE,
@@ -14,7 +14,8 @@ export const VIDEO_MODELS = {
 export const MODEL_NAMES = Object.keys(VIDEO_MODELS);
 
 export function canonicalModel(name) {
-  const normalized = name.toLowerCase();
+  if (typeof name !== "string") return undefined;
+  const normalized = name.trim().toLowerCase();
   return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
 }
 
