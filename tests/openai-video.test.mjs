@@ -29,12 +29,22 @@ test("OpenAI Video manifest and local index coexist with Video Generation withou
     plugins.map(({ meta }) => meta.key),
     ["openai-video", "video-generation"]
   );
-  assert.equal(plugin.meta.version, "1.0.3");
+  assert.equal(plugin.meta.version, "1.0.4");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
   assert.equal(plugin.meta.channelTypes, undefined);
   assert.deepEqual(plugin.meta.protocols, [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"]);
-  assert.deepEqual(plugin.meta.models, ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0"]);
+  assert.deepEqual(plugin.meta.models, [
+    "minimax-h3",
+    "seedance-2.0",
+    "seedance-2.0-fast",
+    "seedance-2.0-mini",
+    "seedance-2.5",
+    "veo-3.1",
+    "wan-3.0",
+    "happywan",
+    "happywan-prime",
+  ]);
   const revision = "a".repeat(40);
   const index = buildIndex(plugins, null, "Ericsunsk/gwllm-plugin", revision);
   const entry = index.plugins.find(({ key }) => key === "openai-video");
@@ -84,6 +94,23 @@ test("public model IDs reject old Wan spelling and never normalize mapped upstre
     const upstreamModel = "Vendor/MiniMax-H3_Wan3.0";
     assert.equal(plugin.buildSubmitRequest({ ...base, model: intent.model, upstreamModel, requestBody: intent.requestBody }).body.model, upstreamModel);
     assert.equal(decode({ prompt: "p" }, "wan-3.0").model, "wan-3.0");
+  }
+});
+
+test("HappyWan and HappyWan Prime accept the Wan channel duration range across all request formats", () => {
+  for (const model of ["happywan", "happywan-prime"]) {
+    for (const decode of Object.values(surfaces)) {
+      assert.deepEqual(decode({ prompt: "p" }, model).requestBody, { model, prompt: "p", seconds: 5, size: "1280x720" });
+      for (const seconds of [1, 3600]) {
+        const intent = decode({ prompt: "p", seconds, size: "4k" }, model);
+        const ctx = { ...base, model, requestBody: intent.requestBody };
+        const request = plugin.buildSubmitRequest(ctx);
+        assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds, size: "3840x2160" });
+        assert.deepEqual(plugin.extractUsage(ctx), { seconds, resolution: "4k" });
+        assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, request.body), { seconds, resolution: "4k" });
+      }
+      for (const seconds of [0, 1.5, 3601]) assert.throws(() => decode({ prompt: "p", seconds }, model), /duration must be an integer/);
+    }
   }
 });
 

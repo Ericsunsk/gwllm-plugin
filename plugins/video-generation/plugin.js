@@ -4,6 +4,7 @@ const SEEDANCE_2_MODEL = "seedance-2.0";
 const SEEDANCE_MODEL = "seedance-2.5";
 const VEO_MODEL = "veo-3.1";
 const WAN_MODEL = "wan-3.0";
+const HAPPYWAN_MODEL = "happywan";
 const RESOLUTION_LABELS = {
   "480p": { en: "480P", zh: "480P" },
   "720p": { en: "720P", zh: "720P" },
@@ -29,6 +30,7 @@ const VIDEO_RESOLUTION_FIELD = {
   description: { en: "Output video resolution", zh: "输出视频分辨率" },
 };
 
+const WAN_PROFILE = { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p" };
 const PROFILES = {
   [H3_MODEL]: { kind: "h3", resolutions: RESOLUTIONS, defaultResolution: "768p", seconds: [5, 15], requiresImages: true },
   [SEEDANCE_2_MODEL]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
@@ -36,7 +38,9 @@ const PROFILES = {
   [`${SEEDANCE_2_MODEL}-mini`]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
   [SEEDANCE_MODEL]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: [5] },
   [VEO_MODEL]: { kind: "veo", resolutions: RESOLUTIONS, defaultResolution: "720p" },
-  [WAN_MODEL]: { kind: "fixed", resolutions: RESOLUTIONS, defaultResolution: "720p" },
+  [WAN_MODEL]: WAN_PROFILE,
+  [HAPPYWAN_MODEL]: WAN_PROFILE,
+  [`${HAPPYWAN_MODEL}-prime`]: WAN_PROFILE,
 };
 const MODEL_NAMES = Object.keys(PROFILES);
 
@@ -78,7 +82,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.4",
+  version: "2.0.5",
   author: { name: "QuantumNous" },
   models: MODEL_NAMES,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, PROFILES[model].resolutions])),

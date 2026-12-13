@@ -2,6 +2,7 @@
 // This independently maintained plugin defines its own model and request contract.
 const RESOLUTIONS = ["480p", "720p", "768p", "1080p", "1440p", "4k"];
 const DURATION = { default: 5, min: 1, max: 3600 };
+const WAN_SETTINGS = { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION };
 const MODEL_DEFINITIONS = {
   "minimax-h3": { resolutions: RESOLUTIONS, defaultResolution: "768p", seconds: DURATION },
   "seedance-2.0": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
@@ -9,7 +10,9 @@ const MODEL_DEFINITIONS = {
   "seedance-2.0-mini": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
   "seedance-2.5": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
   "veo-3.1": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
-  "wan-3.0": { resolutions: RESOLUTIONS, defaultResolution: "720p", seconds: DURATION },
+  "wan-3.0": WAN_SETTINGS,
+  happywan: WAN_SETTINGS,
+  "happywan-prime": WAN_SETTINGS,
 };
 const RESOLUTION_DIMENSIONS = {
   "480p": "854x480",
@@ -27,7 +30,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.3",
+  version: "1.0.4",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: MODEL_NAMES,

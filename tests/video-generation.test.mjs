@@ -12,8 +12,18 @@ const surfaces = {
 };
 
 test("public model IDs are canonical, old Wan spelling is rejected and upstream identifiers stay opaque", () => {
-  assert.equal(plugin.meta.version, "2.0.4");
-  assert.deepEqual(plugin.meta.models, ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0"]);
+  assert.equal(plugin.meta.version, "2.0.5");
+  assert.deepEqual(plugin.meta.models, [
+    "minimax-h3",
+    "seedance-2.0",
+    "seedance-2.0-fast",
+    "seedance-2.0-mini",
+    "seedance-2.5",
+    "veo-3.1",
+    "wan-3.0",
+    "happywan",
+    "happywan-prime",
+  ]);
   for (const decode of Object.values(surfaces)) {
     assert.throws(() => decode({ prompt: "p" }, "wan3.0"), /unsupported video generation model/);
     const intent = decode({ prompt: "p", images: [image] }, "MINIMAX-H3");
@@ -90,6 +100,22 @@ test("model profiles normalize Seedance variants and enforce fixed duration and 
   assert.throws(() => surfaces.video({ prompt: "p", seconds: 6 }, "seedance-2.5"), /duration must be 5/);
   assert.equal(surfaces.video({ prompt: "p", size: "1080p" }, "seedance-2.0-fast").modelVariant, "1080p");
   assert.throws(() => surfaces.video({ prompt: "p", size: "1080p", quality: "720p" }, "veo-3.1"), /resolution must match quality/);
+});
+
+test("HappyWan models use Wan resolution-only billing across native and host protocols", () => {
+  for (const model of ["happywan", "happywan-prime"]) {
+    for (const decode of Object.values(surfaces)) {
+      const intent = decode({ prompt: "p", size: "2160x3840", seconds: 10 }, model.toUpperCase());
+      assert.equal(intent.model, model);
+      assert.equal(intent.modelVariant, "4k");
+      const ctx = { ...base, model: intent.model, requestBody: intent.requestBody };
+      const request = plugin.buildSubmitRequest(ctx);
+      assert.equal(request.url, "https://upstream.example/v1/videos/generations/mapped%2Fprovider-id");
+      assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", size: "4k" });
+      assert.deepEqual(plugin.extractUsage(ctx), { resolution: "4k" });
+      assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { duration: 10, size: "1920x1080" } }), { resolution: "1080p" });
+    }
+  }
 });
 
 test("Wan 3.0 shares resolution candidates across native and host protocols and rejects unsupported sizes", () => {
