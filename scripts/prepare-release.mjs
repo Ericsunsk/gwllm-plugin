@@ -3,7 +3,7 @@ import { mkdir, readdir, writeFile, copyFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { buildIndex } from "./build-index.mjs";
+import { buildIndex, DEFAULT_REPOSITORY } from "./build-index.mjs";
 import { loadPlugins } from "./plugins.mjs";
 import { readReleaseHistory } from "./release-history.mjs";
 
@@ -13,13 +13,14 @@ const { values } = parseArgs({
     revision: { type: "string" },
     source: { type: "string", default: "." },
     output: { type: "string", default: ".release/marketplace" },
-    remote: { type: "string", default: "https://github.com/Ericsunsk/gwllm-plugin.git" },
+    remote: { type: "string", default: `https://github.com/${DEFAULT_REPOSITORY}.git` },
   },
 });
 const root = resolve(toolsRoot, values.source);
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const revision = values.revision || git("rev-parse", "HEAD");
-if (!/^[a-f0-9]{40}$/.test(revision) || git("rev-parse", "HEAD") !== revision) throw new Error("Check out the exact release commit first");
+const head = git("rev-parse", "HEAD");
+const revision = values.revision || head;
+if (!/^[a-f0-9]{40}$/.test(revision) || head !== revision) throw new Error("Check out the exact release commit first");
 if (git("status", "--porcelain", "--", "plugins", "catalog", "shared", "contract", "scripts", "package.json", "package-lock.json"))
   throw new Error("Commit release inputs before publication");
 const plugins = await loadPlugins(root);
@@ -39,7 +40,7 @@ if (branch) {
   marketplace("checkout", "-B", "marketplace", "FETCH_HEAD");
 }
 const { previous, history } = branch ? readReleaseHistory(marketplace) : { previous: null, history: [] };
-const index = buildIndex(plugins, previous, "Ericsunsk/gwllm-plugin", revision, history);
+const index = buildIndex(plugins, previous, DEFAULT_REPOSITORY, revision, history);
 await writeFile(join(directory, "index.json"), JSON.stringify(index, null, 2) + "\n");
 for (const file of ["LICENSE", "NOTICE"]) await copyFile(join(root, file), join(directory, file));
 marketplace("add", "index.json", "LICENSE", "NOTICE");

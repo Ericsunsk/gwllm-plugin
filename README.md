@@ -14,9 +14,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 两个自定义插件共用九个公开模型 ID，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan` 和 `happywan-prime`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
-`video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置，均提供 480p、720p、768p、1080p、1440p 和 4K 六档，默认 720p。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
+`video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
 
-`video-generation@2.0.0` 统一公开模型 ID，是破坏性变更。市场仅提供当前版本，`1.1.0` 不再列于安装索引。升级前需将渠道公开模型列表、分辨率映射键和相应插件价格键改为新 ID；不提供旧名称别名或自动迁移。旧任务保留提交时的模型身份，必须等待旧任务完成后再激活新版本。
+`video-generation@2.0.0` 统一公开模型 ID，是破坏性变更。市场仅提供当前版本，`1.1.0` 不再列于安装索引。升级前需将渠道公开模型列表、分辨率映射键和相应插件价格键改为新 ID；不提供旧名称别名或自动迁移。旧任务保留提交时的模型身份，切换版本前请参照下方兼容性说明。
 
 官方 Hailuo 声明的 `MiniMax-H3` 与这里的 `minimax-h3` 仅大小写不同，当前宿主会拒绝同时启用。使用这些自定义插件前，需由管理员手动停用 Hailuo，再激活自定义插件；本仓库不会自动修改原生插件、宿主规则或启用状态。
 
@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询和 `GET/HEAD /v1/videos/:id/content` 下载。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。JSON 和 multipart 图片上传使用同一请求校验。上游为厂商或另一 New API 网关时均使用这些标准路径；不会使用 `video-generation` 的 `/v1/videos/generations/:model` 接口。
 
-渠道绑定 `openai-video` 后，按公开模型和分辨率配置上游模型 ID，实际出站 `body.model` 使用该映射 ID。计费为 `seconds` 与 `resolution`，与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
+`openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
 当前策略为缺省 5 秒、允许整数 1–3600 秒，实际可用时长由供应商决定。`seconds` 和别名 `duration` 双写必须相同。`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。两个明确尺寸方向冲突时，请求会被拒绝。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
 
@@ -41,7 +41,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 这些模型、时长和尺寸是本插件的可编辑配置，需目标供应商实际支持 OpenAI Videos 请求、任务对象及内容下载契约；尚未完成真实供应商端到端验证。官方 Sora 插件仍由主项目维护，本插件不包含 Sora 模型或其专用限制。
 
-截至 2026-12-14，公开市场快照 `c1f480b9bccec8a4c08158456816f90489db4c8c` 已发布 `openai-video@1.0.3` 和 `video-generation@2.0.3`，两者源码均固定到 `d395ff33964aa788bf53e95fe63c78c7c16eab6d`。本地源码版本为 `openai-video@1.0.5` 和 `video-generation@2.0.6`，尚未发布到市场。市场索引每个插件只保留当前已发布版本。
+截至 2026-12-14，公开市场快照 `c1f480b9bccec8a4c08158456816f90489db4c8c` 已发布 `openai-video@1.0.3` 和 `video-generation@2.0.3`，两者源码均固定到 `d395ff33964aa788bf53e95fe63c78c7c16eab6d`。本地源码版本为 `openai-video@1.0.5` 和 `video-generation@2.0.6`，尚未发布到市场。
 
 `openai-video@1.0.5` 修复了同时指定分辨率名和像素尺寸时丢失竖屏方向的问题。`video-generation@2.0.6` 在完成结算时分别从 `output`、`result`、`video` 和响应顶层读取有效时长与分辨率。通过 OpenAI Videos multipart 同时提交 `input_reference` URL 和文件时，厂商与 `new_api` 上游均会收到两种参考图。
 
@@ -62,9 +62,9 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-测试和契约校验全部在本仓库运行，不依赖主项目 checkout 或密钥。`contract/v1.schema.json` 和 `contract/v1.d.ts` 成对、逐字节复制自 `Ericsunsk/gwllm@1553a4b9821186f6f9e0964154576fe41ad02c51` 的 `docs/plugin-api/v1.schema.json` 和 `docs/plugin-api/v1.d.ts`，更新时应同步两份完整快照。Schema 校验和 Node hook 回归不替代实际宿主编译；支持基线的验证还需在锁定的宿主上执行真实 MoeJS 编译和协议烟测。计费数值字段描述遵循「计费对象 + 单价」，单位保留在 `unit`。
+测试和契约校验全部在本仓库运行，不依赖主项目 checkout 或密钥。`contract/v1.schema.json` 和 `contract/v1.d.ts` 成对、逐字节复制自上述宿主基线的 `docs/plugin-api/v1.schema.json` 和 `docs/plugin-api/v1.d.ts`，更新时应同步两份完整快照。Schema 校验和 Node hook 回归不替代实际宿主编译；支持基线的验证还需在锁定的宿主上执行真实 MoeJS 编译和协议烟测。计费数值字段描述遵循「计费对象 + 单价」，单位保留在 `unit`。
 
-两个视频插件共用 `catalog/models.mjs` 中的公开模型 ID、系列和默认分辨率，以及 `catalog/resolutions.mjs` 中的分辨率与像素尺寸。`shared/video-input.mjs` 处理 Responses 文本和图片提取、multipart 元数据解析。各插件单独定义时长、计费和参考图规则。
+两个视频插件共用 `catalog/models.mjs` 中的公开模型 ID、系列和默认分辨率，以及 `catalog/resolutions.mjs` 中的分辨率与像素尺寸。`shared/video-input.mjs` 处理 Responses 文本和图片提取、multipart 元数据解析。`shared/video-output.mjs` 处理视频下载、流式事件和最终输出。各插件单独定义时长、计费和参考图规则。
 
 新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换两个 `plugin.js` 中标记的共享代码块。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
 

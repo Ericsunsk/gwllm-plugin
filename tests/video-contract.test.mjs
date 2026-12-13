@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as openaiVideo from "../plugins/openai-video/plugin.js";
 import * as videoGeneration from "../plugins/video-generation/plugin.js";
+import { videoRequests } from "./video-requests.mjs";
 
 const models = ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0", "happywan", "happywan-prime"];
 const dimensions = {
@@ -13,6 +14,14 @@ const dimensions = {
   "4k": "3840x2160",
 };
 const resolutions = Object.keys(dimensions);
+const sizes = Object.entries(dimensions).flatMap(([resolution, landscape]) => {
+  const portrait = landscape.split("x").reverse().join("x");
+  return [resolution, resolution.toUpperCase(), landscape, portrait].map((size) => ({
+    size,
+    resolution,
+    pixels: size === portrait ? portrait : landscape,
+  }));
+});
 
 test("Responses preserves each plugin's prompt priority and image limits for mixed input", () => {
   const image = "https://cdn.example/first.jpg";
@@ -42,6 +51,64 @@ test("Responses preserves each plugin's prompt priority and image limits for mix
 
 for (const plugin of [openaiVideo, videoGeneration]) {
   const { meta } = plugin;
+  const surfaces = videoRequests(plugin);
+  const upstream = { baseUrl: "https://upstream.example", upstreamModel: "Vendor/Mapped-ID", apiKey: "test-key" };
+
+  test(`${meta.key} canonicalizes public models and preserves mapped upstream IDs`, () => {
+    const upstreamModel = "Vendor/MiniMax-H3_Wan3.0";
+    for (const decode of Object.values(surfaces)) {
+      assert.throws(() => decode({ prompt: "p" }, "wan3.0"), /unsupported .*model/i);
+      assert.equal(decode({ prompt: "p" }, "wan-3.0").model, "wan-3.0");
+      const intent = decode({ prompt: "p", input_reference: "https://cdn.example/ref.jpg" }, "MINIMAX-H3");
+      assert.equal(intent.model, "minimax-h3");
+      const request = plugin.buildSubmitRequest({ ...upstream, model: intent.model, upstreamModel, requestBody: intent.requestBody });
+      assert.equal(request.body.model, upstreamModel);
+      if (plugin === videoGeneration) assert.match(request.url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
+    }
+  });
+
+  test(`${meta.key} exposes successful video artifacts through the host download path`, () => {
+    for (const status of ["QUEUED", "IN_PROGRESS", "FAILURE"]) assert.deepEqual(plugin.listArtifacts({ status }), []);
+    assert.deepEqual(plugin.listArtifacts({ status: "SUCCESS" }), [{ key: "video", type: "video", mimeType: "video/mp4" }]);
+    assert.throws(() => plugin.buildContentRequest({ artifactKey: "missing" }), /artifact_not_found/);
+    for (const kind of [undefined, "vendor", "new_api"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const ctx = {
+          ...upstream,
+          upstream: kind ? { kind } : undefined,
+          artifactKey: "video",
+          upstreamTaskId: "task/id?variant=original",
+          clientRequest: { method },
+        };
+        assert.deepEqual(plugin.buildContentRequest(ctx), {
+          url: "https://upstream.example/v1/videos/task%2Fid%3Fvariant%3Doriginal/content",
+          method,
+          headers: { Authorization: "Bearer test-key" },
+        });
+      }
+    }
+  });
+
+  test(`${meta.key} deduplicates Responses progress and renders the same signed video in streaming and final output`, () => {
+    const renderer = plugin.protocols.openai_responses;
+    const progress = renderer.renderEvents({}, { status: "IN_PROGRESS", progress: "25%" }, null);
+    assert.deepEqual(progress.events, [{ type: "progress", message: "in_progress", progress: 25 }]);
+    assert.deepEqual(renderer.renderEvents({}, { status: "IN_PROGRESS", progress: "25%" }, progress.state).events, []);
+    const ctx = { artifacts: { video: { url: 'https://gateway.example/content?a=1&b="<q>"' } } };
+    const task = { status: "SUCCESS", progress: "100%" };
+    const terminal = renderer.renderEvents(ctx, task, progress.state);
+    assert.equal(terminal.done, true);
+    assert.deepEqual(terminal.events, [
+      { type: "output", data: '<video controls src="https://gateway.example/content?a=1&amp;b=&quot;&lt;q&gt;&quot;"></video>' },
+    ]);
+    assert.deepEqual(renderer.renderEvents(ctx, task, terminal.state).events, []);
+    const final = renderer.renderFinal(ctx, task);
+    assert.equal(final.output[0].content[0].text, terminal.events[0].data);
+    assert.equal(final.metadata.vendor, meta.key);
+    assert.equal(renderer.renderEvents({}, { status: "FAILURE", fail_reason: "upstream failed" }, null).events[0].message, "upstream failed");
+    assert.throws(() => renderer.renderFinal({}, task), /artifact is unavailable/);
+  });
+
   test(`${meta.key} exposes the public model order, resolution choices and usage profiles`, () => {
     assert.deepEqual(meta.models, models);
     assert.deepEqual(meta.modelVariants, Object.fromEntries(models.map((model) => [model, resolutions])));
@@ -55,23 +122,58 @@ for (const plugin of [openaiVideo, videoGeneration]) {
     }
   });
 
-  test(`${meta.key} routes and bills labels, landscape and portrait dimensions consistently`, () => {
-    for (const model of models) {
-      for (const [resolution, landscape] of Object.entries(dimensions)) {
-        const portrait = landscape.split("x").reverse().join("x");
-        for (const size of [resolution, landscape, portrait]) {
-          const value = { prompt: "p", size, input_reference: "https://cdn.example/ref.jpg" };
-          const intent = plugin.protocols.openai_video.decodeRequest({ model, body: { kind: "json", value } });
-          const ctx = { model, requestBody: intent.requestBody, upstreamModel: "Vendor/Mapped-ID", baseUrl: "https://upstream.example" };
-          const { body } = plugin.buildSubmitRequest(ctx);
-          const label = `${model} at ${size}`;
-          assert.equal(intent.modelVariant, resolution, label);
-          assert.equal(plugin.extractUsage(ctx).resolution, resolution, label);
-          assert.equal(body.model, ctx.upstreamModel, label);
-          if (plugin === openaiVideo) assert.equal(body.size, size === resolution ? landscape : size, label);
-          else assert.equal(body.size, model === "minimax-h3" ? resolution.toUpperCase() : resolution, label);
-        }
+  test(`${meta.key} rejects unsupported sizes at decode and submission and ignores invalid completion sizes`, () => {
+    for (const model of ["wan-3.0", "seedance-2.5"]) {
+      const unsupported = /[Uu]nsupported video (size|resolution)/;
+      for (const decode of Object.values(surfaces)) {
+        for (const size of ["8K", "7680x4320", "4320x7680"]) assert.throws(() => decode({ prompt: "p", size }, model), unsupported);
       }
+      const ctx = { ...upstream, model, requestBody: { prompt: "p", size: "8k" } };
+      assert.throws(() => plugin.buildSubmitRequest(ctx), unsupported);
+      assert.throws(() => plugin.extractUsage(ctx), unsupported);
+      assert.equal(plugin.extractUsageOnComplete(ctx, {}, { size: "7680x4320", output: { size: "8k" } }), null);
     }
   });
+
+  for (const [name, decode] of Object.entries(surfaces)) {
+    test(`${meta.key} ${name} defaults agree with usage examples`, () => {
+      for (const model of models) {
+        const value = { prompt: "p" };
+        if (model === "minimax-h3" && plugin === videoGeneration) value.input_reference = "https://cdn.example/ref.jpg";
+        const intent = decode(value, model);
+        const ctx = { ...upstream, model, requestBody: intent.requestBody };
+        const profile = meta.usageProfiles.find((entry) => entry.models.includes(model));
+        const facts = profile.examples[0].facts;
+        assert.equal(intent.modelVariant, facts.resolution, model);
+        assert.deepEqual(plugin.extractUsage(ctx), facts, model);
+        const size = plugin.buildSubmitRequest(ctx).body.size;
+        if (plugin === openaiVideo) assert.equal(size, dimensions[facts.resolution], model);
+        else assert.equal(size, model === "minimax-h3" ? "768P" : "720p", model);
+      }
+    });
+
+    test(`${meta.key} ${name} routes and bills labels, landscape and portrait dimensions consistently`, () => {
+      for (const model of models) {
+        for (const { size, resolution, pixels } of sizes) {
+          const intent = decode({ prompt: "p", size, input_reference: "https://cdn.example/ref.jpg" }, model.toUpperCase());
+          const ctx = { ...upstream, model, requestBody: intent.requestBody };
+          const { body } = plugin.buildSubmitRequest(ctx);
+          const label = `${model} at ${size}`;
+          assert.equal(intent.model, model, label);
+          assert.equal(intent.modelVariant, resolution, label);
+          assert.equal(body.model, ctx.upstreamModel, label);
+          const usage = plugin.extractUsage(ctx);
+          assert.equal(usage.resolution, resolution, label);
+          if (plugin === openaiVideo) {
+            assert.equal(body.size, pixels, label);
+            assert.deepEqual(usage, { seconds: 5, resolution }, label);
+            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, body), usage, label);
+          } else {
+            assert.equal(body.size, model === "minimax-h3" ? resolution.toUpperCase() : resolution, label);
+            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { size, seconds: 5 } }), usage, label);
+          }
+        }
+      }
+    });
+  }
 }

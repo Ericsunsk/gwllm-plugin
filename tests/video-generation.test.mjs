@@ -1,30 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { videoRequests } from "./video-requests.mjs";
 import * as plugin from "../plugins/video-generation/plugin.js";
 
 const base = { baseUrl: "https://upstream.example", apiKey: "test-key", model: "minimax-h3", upstreamModel: "mapped/provider-id" };
 const image = "https://cdn.example/reference.jpg";
 
-const surfaces = {
-  native: (body, model) => plugin.native.createTask({ params: { model }, body: { kind: "json", value: body } }),
-  responses: (body, model) => plugin.protocols.openai_responses.decodeRequest({ model, body: { kind: "json", value: body } }),
-  video: (body, model) => plugin.protocols.openai_video.decodeRequest({ model, body: { kind: "json", value: body } }),
-};
-
-test("public model IDs are canonical, old Wan spelling is rejected and upstream identifiers stay opaque", () => {
-  assert.equal(plugin.meta.version, "2.0.6");
-  for (const decode of Object.values(surfaces)) {
-    assert.throws(() => decode({ prompt: "p" }, "wan3.0"), /unsupported video generation model/);
-    const intent = decode({ prompt: "p", images: [image] }, "MINIMAX-H3");
-    assert.equal(intent.model, "minimax-h3");
-    const upstreamModel = "Vendor/MiniMax-H3_Wan3.0";
-    const ctx = { ...base, model: intent.model, upstreamModel, requestBody: intent.requestBody };
-    assert.equal(plugin.buildSubmitRequest(ctx).body.model, upstreamModel);
-    assert.match(plugin.buildSubmitRequest(ctx).url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
-    const wan = decode({ prompt: "p" }, "wan-3.0");
-    assert.equal(wan.model, "wan-3.0");
-  }
-});
+const surfaces = videoRequests(plugin, base.model);
 
 for (const [name, decode] of Object.entries(surfaces)) {
   test(`${name}: H3 resolution routing preserves mapped ID, normalized usage and request fields`, () => {
@@ -57,16 +39,8 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
+  assert.equal(plugin.meta.version, "2.0.6");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
-    const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes(model));
-    const defaultResolution = model === "minimax-h3" ? "768p" : "720p";
-    for (const decode of Object.values(surfaces)) {
-      const defaults = decode({ prompt: "p", images: model === "minimax-h3" ? [image] : [] }, model);
-      assert.equal(defaults.modelVariant, defaultResolution);
-      const ctx = { ...base, model, requestBody: defaults.requestBody };
-      assert.equal(plugin.buildSubmitRequest(ctx).body.size, model === "minimax-h3" ? "768P" : "720p");
-      assert.deepEqual(plugin.extractUsage(ctx), profile.examples[0].facts);
-    }
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
       if (model === "veo-3.1") body.quality = resolution;
@@ -81,12 +55,11 @@ test("model profiles normalize Seedance variants and enforce fixed duration and 
     }
   }
   assert.throws(() => surfaces.video({ prompt: "p", seconds: 6 }, "seedance-2.5"), /duration must be 5/);
-  assert.equal(surfaces.video({ prompt: "p", size: "1080p" }, "seedance-2.0-fast").modelVariant, "1080p");
   assert.throws(() => surfaces.video({ prompt: "p", size: "1080p", quality: "720p" }, "veo-3.1"), /resolution must match quality/);
 });
 
-test("HappyWan models use Wan resolution-only billing across native and host protocols", () => {
-  for (const model of ["happywan", "happywan-prime"]) {
+test("Wan and HappyWan models use resolution-only billing across native and host protocols", () => {
+  for (const model of ["wan-3.0", "happywan", "happywan-prime"]) {
     for (const decode of Object.values(surfaces)) {
       const intent = decode({ prompt: "p", size: "2160x3840", seconds: 10 }, model.toUpperCase());
       assert.equal(intent.model, model);
@@ -101,39 +74,12 @@ test("HappyWan models use Wan resolution-only billing across native and host pro
   }
 });
 
-test("Wan 3.0 shares resolution candidates across native and host protocols and rejects unsupported sizes", () => {
-  for (const decode of Object.values(surfaces)) {
-    assert.equal(decode({ prompt: "p" }, "wan-3.0").modelVariant, "720p");
-    for (const size of ["8K", "7680x4320", "4320x7680"]) {
-      assert.throws(() => decode({ prompt: "p", size }, "wan-3.0"), /[Uu]nsupported video (size|resolution)/);
-    }
-    for (const size of ["480P", "854x480", "480x854"]) {
-      const intent = decode({ prompt: "p", size }, "wan-3.0");
-      const ctx = { ...base, model: intent.model, requestBody: intent.requestBody };
-      const request = plugin.buildSubmitRequest(ctx);
-      assert.equal(intent.modelVariant, "480p");
-      assert.equal(request.body.model, base.upstreamModel);
-      assert.equal(request.body.size, "480p");
-      assert.deepEqual(plugin.extractUsage(ctx), { resolution: "480p" });
-      assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { size } }), { resolution: "480p" });
-    }
-  }
-  const wan = { ...base, model: "wan-3.0", requestBody: { prompt: "p", size: "8k" } };
-  assert.throws(() => plugin.buildSubmitRequest(wan), /[Uu]nsupported video (size|resolution)/);
-  assert.throws(() => plugin.extractUsage(wan), /[Uu]nsupported video (size|resolution)/);
-  assert.equal(plugin.extractUsageOnComplete(wan, {}, { output: { size: "8k" } }), null);
-});
-
-test("Seedance 2.5 accepts shared 1440p, and Veo 3.1 routes and bills 4k consistently", () => {
+test("Veo 3.1 routes and bills matching resolution and quality", () => {
   const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes("veo-3.1"));
   assert.deepEqual(profile.schema.quality.enum, plugin.meta.modelVariants["veo-3.1"]);
   assert.equal(profile.schema.quality.modelVariant, true);
   assert.deepEqual(Object.keys(profile.schema), ["resolution", "quality"]);
   for (const decode of Object.values(surfaces)) {
-    assert.equal(decode({ prompt: "p", size: "1440p" }, "seedance-2.5").modelVariant, "1440p");
-    const defaults = decode({ prompt: "p" }, "veo-3.1");
-    assert.equal(defaults.modelVariant, "720p");
-    assert.deepEqual(plugin.extractUsage({ ...base, model: "veo-3.1", requestBody: defaults.requestBody }), profile.examples[0].facts);
     for (const size of ["4K", "3840x2160", "2160x3840"]) {
       const intent = decode({ prompt: "p", size }, "veo-3.1");
       const ctx = { ...base, model: intent.model, requestBody: intent.requestBody };
@@ -144,10 +90,6 @@ test("Seedance 2.5 accepts shared 1440p, and Veo 3.1 routes and bills 4k consist
     }
     assert.throws(() => decode({ prompt: "p", size: "4k", quality: "1080p" }, "veo-3.1"), /resolution must match quality/);
   }
-  const seedance = { ...base, model: "seedance-2.5", requestBody: { prompt: "p", size: "8k" } };
-  assert.throws(() => plugin.buildSubmitRequest(seedance), /[Uu]nsupported video (size|resolution)/);
-  assert.throws(() => plugin.extractUsage(seedance), /[Uu]nsupported video (size|resolution)/);
-  assert.equal(plugin.extractUsageOnComplete(seedance, {}, { output: { size: "8k" } }), null);
 });
 
 test("billing quantities reject invalid durations and use only valid reported completion facts", () => {
@@ -276,18 +218,12 @@ test("multipart preserves an input_reference URL alongside an uploaded reference
   assert.deepEqual(gateway.body.images, [image, { __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 }]);
 });
 
-test("submission, polling and content URLs distinguish vendor and new_api upstreams", () => {
+test("submission and polling URLs distinguish vendor and new_api upstreams", () => {
   for (const kind of [undefined, "vendor", "new_api"]) {
     const ctx = { ...base, upstream: kind ? { kind } : undefined, requestBody: { prompt: "p", images: [image], size: "1080P" } };
     const prefix = base.baseUrl + (kind === "new_api" ? "/video-generation" : "");
     assert.equal(plugin.buildSubmitRequest(ctx).url, `${prefix}/v1/videos/generations/mapped%2Fprovider-id`);
     assert.equal(plugin.buildQueryRequest({ ...ctx, taskId: "task/id" }).url, `${prefix}/v1/videos/task%2Fid`);
-    for (const method of ["GET", "HEAD"]) {
-      const content = plugin.buildContentRequest({ ...ctx, artifactKey: "video", upstreamTaskId: "task/id?variant=original", clientRequest: { method } });
-      assert.equal(content.url, `${base.baseUrl}/v1/videos/task%2Fid%3Fvariant%3Doriginal/content`);
-      assert.equal(content.method, method);
-      assert.equal(content.headers.Authorization, "Bearer test-key");
-    }
   }
   for (const field of ["id", "task_id", "taskId", "request_id"]) {
     assert.equal(plugin.parseSubmitResponse({}, { body: { [field]: "public-gateway-id", status: "queued" } }).taskId, "public-gateway-id");
@@ -297,7 +233,7 @@ test("submission, polling and content URLs distinguish vendor and new_api upstre
   assert.throws(() => plugin.parseSubmitResponse({}, { body: { id: "id", status: "failed", error: { message: "provider failed" } } }), /provider failed/);
 });
 
-test("polling failure and unknown statuses stay explicit, and only successful tasks expose artifacts", () => {
+test("polling failure and unknown statuses stay explicit", () => {
   for (const [status, expected] of [
     ["queued", "IN_PROGRESS"],
     ["processing", "IN_PROGRESS"],
@@ -313,18 +249,9 @@ test("polling failure and unknown statuses stay explicit, and only successful ta
     if (expected === "FAILURE") assert.equal(result.reason, "vendor error");
     if (expected === "UNKNOWN") assert.match(result.reason, /unrecognized status/);
   }
-  assert.deepEqual(plugin.listArtifacts({ status: "IN_PROGRESS" }), []);
-  assert.deepEqual(plugin.listArtifacts({ status: "SUCCESS" }), [{ key: "video", type: "video", mimeType: "video/mp4" }]);
-  assert.throws(() => plugin.buildContentRequest({ artifactKey: "missing" }), /artifact_not_found/);
 });
 
-test("Responses uses host artifacts and emits terminal output once", () => {
-  const ctx = { artifacts: { video: { url: 'https://gateway.example/content?a=1&b="q"' } } };
-  const renderer = plugin.protocols.openai_responses;
-  const event = renderer.renderEvents(ctx, { status: "SUCCESS", progress: "100%" }, null);
-  assert.equal(event.done, true);
-  assert.match(event.events[0].data, /&amp;b=&quot;q&quot;/);
-  assert.deepEqual(renderer.renderEvents(ctx, { status: "SUCCESS" }, event.state).events, []);
-  assert.equal(renderer.renderEvents({}, { status: "FAILURE", fail_reason: "failed" }, null).events[0].message, "failed");
-  assert.equal(renderer.renderFinal(ctx, {}).output[0].content[0].text, event.events[0].data);
+test("Video Generation still requires the artifact for a repeated success", () => {
+  const task = { status: "SUCCESS" };
+  assert.throws(() => plugin.protocols.openai_responses.renderEvents({}, task, task), /artifact is unavailable/);
 });

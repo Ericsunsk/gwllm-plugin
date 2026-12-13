@@ -5,7 +5,7 @@ const { values } = parseArgs({ options: { check: { type: "boolean" } } });
 const root = new URL("../", import.meta.url);
 const begin = "// BEGIN shared video definitions (npm run sync:catalog)";
 const end = "// END shared video definitions";
-const modules = ["catalog/models.mjs", "catalog/resolutions.mjs", "shared/video-input.mjs"];
+const modules = ["catalog/models.mjs", "catalog/resolutions.mjs", "shared/video-input.mjs", "shared/video-output.mjs"];
 
 // Inline the shared declarations so the host can load each plugin from a single immutable URL.
 const blocks = await Promise.all(

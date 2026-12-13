@@ -5,6 +5,8 @@ import { parseArgs } from "node:util";
 import { loadPlugins } from "./plugins.mjs";
 import { releaseLookup } from "./release-history.mjs";
 
+export const DEFAULT_REPOSITORY = "Ericsunsk/gwllm-plugin";
+
 export function buildIndex(plugins, previous, repository, revision, history = []) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("Invalid GitHub repository");
   if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error("Release revision must be a full commit SHA");
@@ -45,7 +47,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       revision: { type: "string" },
       previous: { type: "string" },
       output: { type: "string" },
-      repository: { type: "string", default: "Ericsunsk/gwllm-plugin" },
+      repository: { type: "string", default: DEFAULT_REPOSITORY },
     },
   });
   if (!values.revision || !values.output)

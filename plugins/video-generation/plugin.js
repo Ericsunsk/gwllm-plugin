@@ -49,6 +49,10 @@ function parseVideoSize(value) {
   return null;
 }
 
+function plainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
 function responsesContent(input) {
   const texts = [];
   const images = [];
@@ -58,7 +62,7 @@ function responsesContent(input) {
       texts.push(item);
       continue;
     }
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (!plainObject(item)) continue;
     const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
     for (const part of content) {
       if (typeof part === "string") texts.push(part);
@@ -78,6 +82,59 @@ function multipartMetadata(value) {
   } catch (e) {
     throw new Error("metadata must be a JSON object string", { cause: e });
   }
+}
+
+function videoArtifacts(task) {
+  return task.status === "SUCCESS" ? [{ key: "video", type: "video", mimeType: "video/mp4" }] : [];
+}
+
+function videoContentRequest(ctx) {
+  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+  return {
+    url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
+    method: ctx.clientRequest.method,
+    headers: { Authorization: "Bearer " + ctx.apiKey },
+  };
+}
+
+function videoResponseRenderer(vendor) {
+  const openai = vendor === "openai-video";
+
+  function videoText(ctx) {
+    const value = ctx?.artifacts?.video?.url;
+    const url = openai && typeof value !== "string" ? "" : String(value || "").trim();
+    if (!url) throw new Error(openai ? "Video artifact is unavailable" : "video artifact is unavailable");
+    const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return '<video controls src="' + escaped + '"></video>';
+  }
+
+  function renderEvents(ctx, task, previousState) {
+    const status = String(task.status || "UNKNOWN").toUpperCase();
+    const value = Number(String(task.progress || "").replace("%", ""));
+    const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+    const state = { status, progress };
+    const repeated = previousState?.status === status;
+    if (status === "SUCCESS") {
+      // Video Generation also validates the artifact on a repeated success.
+      const data = repeated && openai ? undefined : videoText(ctx);
+      return { events: repeated ? [] : [{ type: "output", data }], state, done: true };
+    }
+    if (status === "FAILURE") {
+      const message = task.fail_reason || (openai ? "Task failed" : "task failed");
+      return { events: [{ type: "error", code: "task_failed", message }], state, done: true };
+    }
+    if (repeated && previousState.progress === progress) return { events: [], state, done: false };
+    const event = { type: "progress", message: status.toLowerCase() };
+    if (progress !== null) event.progress = progress;
+    return { events: [event], state, done: false };
+  }
+
+  function renderFinal(ctx) {
+    const content = [{ type: "output_text", text: videoText(ctx), annotations: [], logprobs: [] }];
+    return { output: [{ type: "message", status: "completed", role: "assistant", content }], metadata: { vendor } };
+  }
+
+  return { renderEvents, renderFinal };
 }
 
 // END shared video definitions
@@ -153,10 +210,6 @@ function trimmed(value) {
   return String(value || "").trim();
 }
 
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
-
 function viaGateway(ctx) {
   return Boolean(ctx && ctx.upstream && ctx.upstream.kind === "new_api");
 }
@@ -174,13 +227,6 @@ function normalizeResolution(value) {
 function validSeconds(seconds, rule) {
   if (rule.fixed !== undefined) return seconds === rule.fixed;
   return Number.isInteger(seconds) && seconds >= rule.min && seconds <= rule.max;
-}
-
-function requestResolution(req) {
-  const metadata = plainObject(req && req.metadata) || {};
-  const resolution = normalizeResolution((req && (req.resolution || req.size)) || metadata.resolution);
-  if (resolution === null) throw new Error("unsupported video resolution");
-  return resolution;
 }
 
 function requestDuration(req, model, rule) {
@@ -216,7 +262,10 @@ function normalizeRequest(req, model, mappedModel) {
   const profile = canonical ? PROFILES[canonical] : null;
   if (!profile) throw new Error("unsupported video generation model");
   const { prompt, images } = generationInput(source);
-  const resolution = requestResolution(source) || profile.defaultResolution;
+  const metadata = plainObject(source.metadata);
+  const requested = normalizeResolution(source.resolution || source.size || metadata?.resolution);
+  if (requested === null) throw new Error("unsupported video resolution");
+  const resolution = requested || profile.defaultResolution;
   if (profile.family === "veo") {
     const quality = trimmed(source.quality).toLowerCase() || resolution;
     if (!RESOLUTIONS.includes(quality)) throw new Error(canonical + " quality must be one of " + RESOLUTIONS.join(", "));
@@ -229,7 +278,6 @@ function normalizeRequest(req, model, mappedModel) {
   body.size = profile.family === "h3" ? resolution.toUpperCase() : resolution;
   if (facts.quality) body.quality = facts.quality;
   if (images.length) body.images = images;
-  const metadata = plainObject(source.metadata);
   for (const key of ["aspect_ratio", "ratio", "seed"]) {
     if (source[key] !== undefined) body[key] = source[key];
     else if (metadata && metadata[key] !== undefined) body[key] = metadata[key];
@@ -285,14 +333,6 @@ function completedResolution(sources) {
   }
 }
 
-function contentText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 export const native = {
   createTask: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
@@ -315,39 +355,26 @@ export const native = {
 };
 
 export function buildSubmitRequest(ctx) {
-  const publicModel = ctx.model || H3_MODEL;
-  const request = normalizeRequest(ctx.requestBody || {}, publicModel, ctx.upstreamModel);
-  const body = request.body;
-  const model = body.model;
+  const { body, action } = normalizeRequest(ctx.requestBody, ctx.model || H3_MODEL, ctx.upstreamModel);
+  const headers = { Accept: "application/json", Authorization: "Bearer " + ctx.apiKey };
+  const request = { url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(body.model), method: "POST", headers, action };
   const files = Array.isArray(ctx.files) ? ctx.files : [];
   if (files.length && !viaGateway(ctx)) {
     const parts = [];
     for (const key of ["model", "prompt", "seconds", "size", "quality", "ratio", "aspect_ratio", "seed"]) {
       if (body[key] !== undefined && body[key] !== null) parts.push({ name: key, value: body[key] });
     }
-    for (const image of Array.isArray(body.images) ? body.images : []) {
+    for (const image of body.images || []) {
       if (typeof image === "string" && image.trim()) parts.push({ name: "images", value: image });
     }
     for (const file of files) {
       if (!file || file.field !== "input_reference") throw new Error("unexpected file field: " + (file && file.field));
       parts.push({ name: "input_reference", fileRef: file.ref, filename: file.filename, mimeType: file.mimeType });
     }
-    return {
-      url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(model),
-      method: "POST",
-      headers: { Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
-      bodyType: "multipart",
-      parts: parts,
-      action: request.action,
-    };
+    return { ...request, bodyType: "multipart", parts };
   }
-  return {
-    url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(model),
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + ctx.apiKey },
-    body: body,
-    action: request.action,
-  };
+  headers["Content-Type"] = "application/json";
+  return { ...request, body };
 }
 
 export function parseSubmitResponse(_ctx, resp) {
@@ -361,7 +388,7 @@ export function parseSubmitResponse(_ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  return normalizeRequest(ctx.requestBody || {}, ctx.model || H3_MODEL, ctx.upstreamModel).facts;
+  return normalizeRequest(ctx.requestBody, ctx.model || H3_MODEL, ctx.upstreamModel).facts;
 }
 
 export function buildQueryRequest(ctx) {
@@ -385,18 +412,8 @@ export function parseTaskResult(_ctx, body) {
   return result;
 }
 
-export function listArtifacts(task) {
-  return task.status === "SUCCESS" ? [{ key: "video", type: "video", mimeType: "video/mp4" }] : [];
-}
-
-export function buildContentRequest(ctx) {
-  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
-  return {
-    url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
-    method: ctx.clientRequest.method,
-    headers: { Authorization: "Bearer " + ctx.apiKey },
-  };
-}
+export const listArtifacts = videoArtifacts;
+export const buildContentRequest = videoContentRequest;
 
 export function extractUsageOnComplete(task, _taskResult, body) {
   const model = canonicalModel(trimmed(task && (task.model || task.upstreamModel)));
@@ -449,35 +466,7 @@ export const protocols = {
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       return submitIntent(req, model, ctx.upstreamModel);
     },
-    renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = contentText(ctx);
-        return { events: previousState && previousState.status === status ? [] : [{ type: "output", data: text }], state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
-    },
-    renderFinal: function (ctx, _task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: contentText(ctx), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "video-generation" },
-      };
-    },
+    ...videoResponseRenderer(meta.key),
   },
 };
 

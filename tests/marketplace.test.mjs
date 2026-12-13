@@ -2,27 +2,36 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { buildIndex } from "../scripts/build-index.mjs";
-import { meta } from "../plugins/video-generation/plugin.js";
+import { loadPlugins } from "../scripts/plugins.mjs";
 
-const source = await readFile(new URL("../plugins/video-generation/plugin.js", import.meta.url));
-const plugin = { meta, source, relativePath: "plugins/video-generation/plugin.js" };
+const plugins = await loadPlugins(fileURLToPath(new URL("../", import.meta.url)));
+const plugin = plugins.find(({ meta }) => meta.key === "video-generation");
+const { meta, source } = plugin;
 const repository = "Ericsunsk/gwllm-plugin";
 const revision = "a".repeat(40);
 
-test("index v1 derives actual metadata and SHA256 with same-origin immutable commit paths", () => {
-  const index = buildIndex([plugin], null, repository, revision);
+test("index v1 publishes both plugins with their actual metadata, SHA256 and immutable source URL", async () => {
+  const index = buildIndex(plugins, null, repository, revision);
   assert.equal(index.indexVersion, 1);
-  assert.deepEqual(index.plugins[0].models, meta.models);
-  assert.deepEqual(index.plugins[0].protocols, meta.protocols);
-  assert.equal(index.plugins[0].latest, meta.version);
-  const version = index.plugins[0].versions[0];
-  assert.equal(version.sha256, createHash("sha256").update(source).digest("hex"));
-  assert.equal(version.kind, "task");
-  assert.equal(version.minApiVersion, 1);
-  const url = new URL(version.path, `https://raw.githubusercontent.com/${repository}/marketplace/index.json`);
-  assert.equal(url.origin, "https://raw.githubusercontent.com");
-  assert.equal(url.pathname, `/${repository}/${revision}/plugins/video-generation/plugin.js`);
+  assert.deepEqual(
+    index.plugins.map((entry) => entry.key),
+    ["openai-video", "video-generation"]
+  );
+  for (const entry of index.plugins) {
+    const manifest = plugins.find((item) => item.meta.key === entry.key).meta;
+    assert.deepEqual(entry.models, manifest.models);
+    assert.deepEqual(entry.protocols, manifest.protocols);
+    assert.equal(entry.latest, manifest.version);
+    const path = `plugins/${entry.key}/plugin.js`;
+    const bytes = await readFile(new URL(`../${path}`, import.meta.url));
+    const version = entry.versions[0];
+    assert.equal(version.sha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.equal(version.kind, "task");
+    assert.equal(version.minApiVersion, 1);
+    assert.equal(version.path, `https://raw.githubusercontent.com/${repository}/${revision}/${path}`);
+  }
 });
 
 test("republication preserves every path and hash and rejects a modified released version", () => {

@@ -1,3 +1,7 @@
+export function plainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
 export function responsesContent(input) {
   const texts = [];
   const images = [];
@@ -7,7 +11,7 @@ export function responsesContent(input) {
       texts.push(item);
       continue;
     }
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (!plainObject(item)) continue;
     const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
     for (const part of content) {
       if (typeof part === "string") texts.push(part);
