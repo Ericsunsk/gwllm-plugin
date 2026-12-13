@@ -26,11 +26,18 @@ const sizes = Object.entries(dimensions).flatMap(([resolution, landscape]) => {
   }));
 });
 
-test("model names, registrations and profiles are immutable", () => {
+test("the runtime model catalog is immutable and independent of marketplace metadata", async () => {
   assert.ok(Object.isFrozen(MODEL_NAMES));
   assert.ok(Object.isFrozen(VIDEO_MODELS));
   for (const model of models) assert.ok(Object.isFrozen(VIDEO_MODELS[model]), model);
-  for (const plugin of [openaiVideo, videoGeneration]) assert.ok(Object.isFrozen(plugin.meta.models));
+  for (const key of ["openai-video", "video-generation"]) {
+    const isolated = await import(`../plugins/${key}/plugin.js?preview-isolation`);
+    const [first] = isolated.meta.models;
+    isolated.meta.models[0] = "preview-only";
+    const decode = videoRequests(isolated).video;
+    assert.throws(() => decode({ prompt: "p" }, "preview-only"), /unsupported .*model/i);
+    assert.equal(decode({ prompt: "p", input_reference: "https://cdn.example/ref.jpg" }, first).model, first);
+  }
 });
 
 test("catalog lookups trim strings and treat other types as unsupported", () => {

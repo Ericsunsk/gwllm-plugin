@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parser } from "@lezer/javascript";
 import { buildIndex } from "../scripts/build-index.mjs";
 import { loadPlugins } from "../scripts/plugins.mjs";
 import { readReleaseHistory } from "../scripts/release-history.mjs";
@@ -12,6 +13,42 @@ const plugin = plugins.find(({ meta }) => meta.key === "video-generation");
 const { meta, source } = plugin;
 const repository = "Ericsunsk/gwllm-plugin";
 const revision = "a".repeat(40);
+
+test("the marketplace can read the video model lists from static declarations", () => {
+  for (const entry of plugins) {
+    const key = entry.meta.key;
+    const code = entry.source.toString("utf8");
+    const tree = parser.parse(code);
+    const text = (node) => node && code.slice(node.from, node.to);
+    const references = [];
+    tree.iterate({
+      enter(node) {
+        if (node.type.isError) assert.fail(`${key}: syntax error at ${node.from}`);
+        if (node.name === "VariableName") references.push(text(node));
+      },
+    });
+    // The host rejects references to the exported object and constants that escape it.
+    assert.ok(!references.includes("meta"), `${key}: runtime code references meta`);
+    const declaration = tree.topNode
+      .getChildren("ExportDeclaration")
+      .map((node) => node.getChild("VariableDeclaration"))
+      .find((node) => node?.getChild("const") && text(node.getChild("VariableDefinition")) === "meta");
+    const properties = declaration?.getChild("ObjectExpression")?.getChildren("Property");
+    const models = properties?.find((property) => text(property.firstChild) === "models")?.lastChild;
+    assert.ok(models, `${key}: expected a models property in the exported metadata`);
+    let array = models;
+    if (models.name === "VariableName") {
+      const name = text(models);
+      assert.equal(references.filter((reference) => reference === name).length, 1, `${key}: ${name} must only be used in metadata`);
+      const list = tree.topNode.getChildren("VariableDeclaration").find((node) => node.getChild("const") && text(node.getChild("VariableDefinition")) === name);
+      array = list?.getChild("ArrayExpression");
+      assert.ok(array && array.to < models.from, `${key}: expected a literal model list declared before use`);
+    }
+    assert.equal(array.name, "ArrayExpression", key);
+    const names = array.getChildren("String").map((item) => JSON.parse(text(item)));
+    assert.deepEqual(names, entry.meta.models, key);
+  }
+});
 
 test("an unreadable marketplace index identifies the revision and preserves the cause", () => {
   const missing = new Error("index.json does not exist");

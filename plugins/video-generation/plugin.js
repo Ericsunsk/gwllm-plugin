@@ -157,6 +157,18 @@ function videoResponseRenderer({ vendor, normalizeUrl, repeatedSuccess, artifact
   return { renderEvents, renderFinal };
 }
 
+const PREVIEW_MODELS = [
+  "minimax-h3",
+  "seedance-2.0",
+  "seedance-2.0-fast",
+  "seedance-2.0-mini",
+  "seedance-2.5",
+  "veo-3.1",
+  "wan-3.0",
+  "happywan",
+  "happywan-prime",
+];
+
 // END shared video definitions
 
 const H3_MODEL = "minimax-h3";
@@ -210,9 +222,9 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.6",
+  version: "2.0.7",
   author: { name: "QuantumNous" },
-  models: MODEL_NAMES,
+  models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
@@ -493,7 +505,7 @@ export const protocols = {
       return submitIntent(req, model, ctx.upstreamModel);
     },
     ...videoResponseRenderer({
-      vendor: meta.key,
+      vendor: "video-generation",
       normalizeUrl: trimmed,
       repeatedSuccess: "validate-artifact",
       artifactUnavailable: "video artifact is unavailable",

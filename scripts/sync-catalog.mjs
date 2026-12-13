@@ -18,7 +18,10 @@ const blocks = await Promise.all(
     return block;
   })
 );
-const definitions = [begin, ...blocks, end].join("\n\n");
+// The marketplace can read a literal array used only by the exported metadata.
+const { MODEL_NAMES } = await import("../catalog/models.mjs");
+const previewModels = ["const PREVIEW_MODELS = [", ...MODEL_NAMES.map((model) => `  ${JSON.stringify(model)},`), "];"].join("\n");
+const definitions = [begin, ...blocks, previewModels, end].join("\n\n");
 const updates = [];
 for (const key of ["openai-video", "video-generation"]) {
   const path = `plugins/${key}/plugin.js`;

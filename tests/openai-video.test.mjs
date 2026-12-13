@@ -8,7 +8,7 @@ const image = "https://cdn.example/reference.png";
 const surfaces = videoRequests(plugin, base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.5");
+  assert.equal(plugin.meta.version, "1.0.6");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);

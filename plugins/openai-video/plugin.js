@@ -158,6 +158,18 @@ function videoResponseRenderer({ vendor, normalizeUrl, repeatedSuccess, artifact
   return { renderEvents, renderFinal };
 }
 
+const PREVIEW_MODELS = [
+  "minimax-h3",
+  "seedance-2.0",
+  "seedance-2.0-fast",
+  "seedance-2.0-mini",
+  "seedance-2.5",
+  "veo-3.1",
+  "wan-3.0",
+  "happywan",
+  "happywan-prime",
+];
+
 // END shared video definitions
 
 const DURATION = { default: 5, min: 1, max: 3600 };
@@ -169,10 +181,10 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.5",
+  version: "1.0.6",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
-  models: MODEL_NAMES,
+  models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
@@ -386,7 +398,7 @@ export const protocols = {
       return normalizeRequest({ requestBody: responsesRequest(body.value), model, upstreamModel }).intent;
     },
     ...videoResponseRenderer({
-      vendor: meta.key,
+      vendor: "openai-video",
       normalizeUrl: text,
       repeatedSuccess: "ignore",
       artifactUnavailable: "Video artifact is unavailable",
