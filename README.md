@@ -41,7 +41,10 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 这些模型、时长和尺寸是本插件的可编辑配置，需目标供应商实际支持 OpenAI Videos 请求、任务对象及内容下载契约；尚未完成真实供应商端到端验证。官方 Sora 插件仍由主项目维护，本插件不包含 Sora 模型或其专用限制。
 
-截至 2026-12-14，公开市场快照 `c1f480b9bccec8a4c08158456816f90489db4c8c` 已发布 `openai-video@1.0.3` 和 `video-generation@2.0.3`，两者源码均固定到 `d395ff33964aa788bf53e95fe63c78c7c16eab6d`。本地源码版本为 `openai-video@1.0.5` 和 `video-generation@2.0.6`，尚未发布到市场。
+## 发布状态
+
+当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
+各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
 `openai-video@1.0.5` 修复了同时指定分辨率名和像素尺寸时丢失竖屏方向的问题。`video-generation@2.0.6` 在完成结算时分别从 `output`、`result`、`video` 和响应顶层读取有效时长与分辨率。通过 OpenAI Videos multipart 同时提交 `input_reference` URL 和文件时，厂商与 `new_api` 上游均会收到两种参考图。
 
