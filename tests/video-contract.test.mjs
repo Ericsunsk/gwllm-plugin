@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canonicalModel } from "../catalog/models.mjs";
+import { canonicalModel, MODEL_NAMES, VIDEO_MODELS } from "../catalog/models.mjs";
 import { parseVideoSize } from "../catalog/resolutions.mjs";
 import * as openaiVideo from "../plugins/openai-video/plugin.js";
 import * as videoGeneration from "../plugins/video-generation/plugin.js";
@@ -24,6 +24,13 @@ const sizes = Object.entries(dimensions).flatMap(([resolution, landscape]) => {
     resolution,
     pixels: size === portrait ? portrait : landscape,
   }));
+});
+
+test("model names, registrations and profiles are immutable", () => {
+  assert.ok(Object.isFrozen(MODEL_NAMES));
+  assert.ok(Object.isFrozen(VIDEO_MODELS));
+  for (const model of models) assert.ok(Object.isFrozen(VIDEO_MODELS[model]), model);
+  for (const plugin of [openaiVideo, videoGeneration]) assert.ok(Object.isFrozen(plugin.meta.models));
 });
 
 test("catalog lookups trim strings and treat other types as unsupported", () => {
@@ -89,6 +96,28 @@ for (const plugin of [openaiVideo, videoGeneration]) {
       const request = plugin.buildSubmitRequest({ ...upstream, model: intent.model, upstreamModel, requestBody: intent.requestBody });
       assert.equal(request.body.model, upstreamModel);
       if (plugin === videoGeneration) assert.match(request.url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
+    }
+  });
+
+  test(`${meta.key} distinguishes invalid upstream mappings from absent mappings and unsupported public models`, () => {
+    const ctx = { ...upstream, model: "HappyWan", requestBody: { prompt: "p" } };
+    const body = { kind: "json", value: ctx.requestBody };
+    for (const protocol of Object.values(plugin.protocols)) {
+      const intent = protocol.decodeRequest({ model: ctx.model, upstreamModel: ctx.upstreamModel, body });
+      assert.equal(intent.model, "happywan");
+      assert.equal(intent.requestBody.model, plugin === openaiVideo ? "happywan" : ctx.upstreamModel);
+    }
+    for (const upstreamModel of [undefined, "", "   "]) {
+      assert.equal(plugin.buildSubmitRequest({ ...ctx, upstreamModel }).body.model, "happywan");
+    }
+    assert.throws(() => plugin.buildSubmitRequest({ ...ctx, model: ["happywan"] }), /unsupported .*model/i);
+    for (const upstreamModel of [null, 0, false, ["mapped"], { toString: null }]) {
+      const invalid = { ...ctx, upstreamModel };
+      for (const protocol of Object.values(plugin.protocols)) {
+        assert.throws(() => protocol.decodeRequest({ model: ctx.model, upstreamModel, body }), /upstreamModel must be a string/);
+      }
+      assert.throws(() => plugin.buildSubmitRequest(invalid), /upstreamModel must be a string/);
+      assert.throws(() => plugin.extractUsage(invalid), /upstreamModel must be a string/);
     }
   });
 

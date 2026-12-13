@@ -5,23 +5,29 @@
 
 const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
 const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
-const VIDEO_MODELS = {
-  "minimax-h3": { family: "h3", defaultResolution: "768p" },
+const VIDEO_MODELS = Object.freeze({
+  "minimax-h3": Object.freeze({ family: "h3", defaultResolution: "768p" }),
   "seedance-2.0": SEEDANCE,
   "seedance-2.0-fast": SEEDANCE,
   "seedance-2.0-mini": SEEDANCE,
   "seedance-2.5": SEEDANCE,
-  "veo-3.1": { family: "veo", defaultResolution: "720p" },
+  "veo-3.1": Object.freeze({ family: "veo", defaultResolution: "720p" }),
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-};
-const MODEL_NAMES = Object.keys(VIDEO_MODELS);
+});
+const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
 function canonicalModel(name) {
   if (typeof name !== "string") return undefined;
   const normalized = name.trim().toLowerCase();
   return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
+}
+
+function resolveUpstreamModel(upstreamModel, publicModel) {
+  if (upstreamModel === undefined) return publicModel;
+  if (typeof upstreamModel !== "string") throw new Error("upstreamModel must be a string");
+  return upstreamModel.trim() || publicModel;
 }
 
 const SECONDS_FIELD = { type: "number", unit: "second", description: { en: "Video generation unit price", zh: "视频生成单价" } };
@@ -215,7 +221,7 @@ function parseSeconds(value) {
   return seconds;
 }
 
-function normalizeRequest(req, model, files) {
+function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
   if (!plainObject(req)) throw new Error("Request body must be an object");
   const canonical = canonicalModel(model);
   if (!canonical) throw new Error("Unsupported OpenAI Video model");
@@ -244,25 +250,25 @@ function normalizeRequest(req, model, files) {
     }
     body.metadata = req.metadata;
   }
-  return {
+  const intent = {
     kind: "submit",
     model: canonical,
     modelVariant: output.resolution,
     action: uploaded.length || body.input_reference ? "image_to_video" : "text_to_video",
     requestBody: body,
   };
+  return { intent, upstreamModel: resolveUpstreamModel(upstreamModel, canonical) };
 }
 
 export function buildSubmitRequest(ctx) {
-  const files = ctx.files || [];
-  const intent = normalizeRequest(ctx.requestBody, ctx.model, files);
-  const body = Object.assign({}, intent.requestBody, { model: text(ctx.upstreamModel) || intent.model });
+  const { intent, upstreamModel } = normalizeRequest(ctx);
+  const body = Object.assign({}, intent.requestBody, { model: upstreamModel });
   const headers = { Authorization: "Bearer " + ctx.apiKey, Accept: "application/json" };
   const request = { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, action: intent.action };
-  if (files.length) {
+  if (ctx.files?.length) {
     const parts = [];
     for (const [name, value] of Object.entries(body)) parts.push({ name, value: name === "metadata" ? JSON.stringify(value) : value });
-    const file = files[0];
+    const file = ctx.files[0];
     parts.push({ name: "input_reference", fileRef: file.ref, filename: file.filename, mimeType: file.mimeType });
     return { ...request, bodyType: "multipart", parts };
   }
@@ -272,7 +278,7 @@ export function buildSubmitRequest(ctx) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  const intent = normalizeRequest(ctx.requestBody, ctx.model, ctx.files);
+  const { intent } = normalizeRequest(ctx);
   return { seconds: intent.requestBody.seconds, resolution: intent.modelVariant };
 }
 
@@ -362,10 +368,12 @@ function responsesRequest(req) {
 
 export const protocols = {
   openai_video: {
-    decodeRequest: function (ctx) {
-      const req = videoRequest(ctx.body);
-      if (plainObject(req) && (req.image !== undefined || req.images !== undefined)) throw new Error("Use a single input_reference for OpenAI Video");
-      return normalizeRequest(req, ctx.model, ctx.body.kind === "multipart" ? ctx.body.files : undefined);
+    decodeRequest: function ({ body, model, upstreamModel }) {
+      const requestBody = videoRequest(body);
+      if (plainObject(requestBody) && (requestBody.image !== undefined || requestBody.images !== undefined))
+        throw new Error("Use a single input_reference for OpenAI Video");
+      const files = body.kind === "multipart" ? body.files : undefined;
+      return normalizeRequest({ requestBody, model, upstreamModel, files }).intent;
     },
     render: function (_ctx, task) {
       // The host overwrites public identity and status and redacts inline video data.
@@ -373,9 +381,9 @@ export const protocols = {
     },
   },
   openai_responses: {
-    decodeRequest: function (ctx) {
-      if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      return normalizeRequest(responsesRequest(ctx.body.value), ctx.model);
+    decodeRequest: function ({ body, model, upstreamModel }) {
+      if (!body || body.kind !== "json") throw new Error("JSON body required");
+      return normalizeRequest({ requestBody: responsesRequest(body.value), model, upstreamModel }).intent;
     },
     ...videoResponseRenderer({
       vendor: meta.key,

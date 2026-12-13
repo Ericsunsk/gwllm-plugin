@@ -4,23 +4,29 @@
 
 const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
 const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
-const VIDEO_MODELS = {
-  "minimax-h3": { family: "h3", defaultResolution: "768p" },
+const VIDEO_MODELS = Object.freeze({
+  "minimax-h3": Object.freeze({ family: "h3", defaultResolution: "768p" }),
   "seedance-2.0": SEEDANCE,
   "seedance-2.0-fast": SEEDANCE,
   "seedance-2.0-mini": SEEDANCE,
   "seedance-2.5": SEEDANCE,
-  "veo-3.1": { family: "veo", defaultResolution: "720p" },
+  "veo-3.1": Object.freeze({ family: "veo", defaultResolution: "720p" }),
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-};
-const MODEL_NAMES = Object.keys(VIDEO_MODELS);
+});
+const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
 function canonicalModel(name) {
   if (typeof name !== "string") return undefined;
   const normalized = name.trim().toLowerCase();
   return MODEL_NAMES.find((model) => model.toLowerCase() === normalized);
+}
+
+function resolveUpstreamModel(upstreamModel, publicModel) {
+  if (upstreamModel === undefined) return publicModel;
+  if (typeof upstreamModel !== "string") throw new Error("upstreamModel must be a string");
+  return upstreamModel.trim() || publicModel;
 }
 
 const SECONDS_FIELD = { type: "number", unit: "second", description: { en: "Video generation unit price", zh: "视频生成单价" } };
@@ -224,7 +230,7 @@ function trimmed(value) {
   return String(value || "").trim();
 }
 
-function selectModel(...candidates) {
+function selectPublicModel(...candidates) {
   for (const value of candidates) {
     if (value === undefined) continue;
     if (typeof value !== "string") throw new Error("unsupported video generation model");
@@ -266,6 +272,7 @@ function requestDuration(req, model, rule) {
 
 function generationInput(req) {
   const content = responsesContent(req.input);
+  // Keep usable Responses input even when hasInvalidImage is set. openai-video rejects the whole request.
   const prompt = trimmed(req.prompt) || content.prompt;
   const images = [];
   for (const source of [req.input_reference, req.image].concat(req.images || [])) {
@@ -295,7 +302,7 @@ function normalizeRequest(req, model, mappedModel) {
   }
   if (profile.family === "h3" && !images.length) throw new Error(model + " requires at least one reference image");
   const facts = usageFacts(profile, resolution, requestDuration(source, model, profile.seconds));
-  const body = { model: selectModel(mappedModel, canonical), prompt };
+  const body = { model: resolveUpstreamModel(mappedModel, canonical), prompt };
   if (facts.seconds !== undefined) body.seconds = facts.seconds;
   body.size = profile.family === "h3" ? resolution.toUpperCase() : resolution;
   if (facts.quality) body.quality = facts.quality;
@@ -359,7 +366,7 @@ export const native = {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
     const body = plainObject(ctx.body.value);
     if (!body) throw new Error("request body must be an object");
-    const model = selectModel(ctx.params?.model, body.model);
+    const model = selectPublicModel(ctx.params?.model, body.model);
     return submitIntent(body, model, model);
   },
   taskCreated: function (_ctx, task) {
@@ -375,7 +382,7 @@ export const native = {
 };
 
 export function buildSubmitRequest(ctx) {
-  const { body, action } = normalizeRequest(ctx.requestBody, selectModel(ctx.model, H3_MODEL), ctx.upstreamModel);
+  const { body, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model, H3_MODEL), ctx.upstreamModel);
   const headers = { Accept: "application/json", Authorization: "Bearer " + ctx.apiKey };
   const request = { url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(body.model), method: "POST", headers, action };
   const files = Array.isArray(ctx.files) ? ctx.files : [];
@@ -408,7 +415,7 @@ export function parseSubmitResponse(_ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  return normalizeRequest(ctx.requestBody, selectModel(ctx.model, H3_MODEL), ctx.upstreamModel).facts;
+  return normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model, H3_MODEL), ctx.upstreamModel).facts;
 }
 
 export function buildQueryRequest(ctx) {
@@ -481,7 +488,7 @@ export const protocols = {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
       const req = plainObject(ctx.body.value);
       if (!req) throw new Error("request body must be an object");
-      const model = selectModel(ctx.model, req.model, ctx.upstreamModel);
+      const model = selectPublicModel(ctx.model, req.model, resolveUpstreamModel(ctx.upstreamModel));
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       return submitIntent(req, model, ctx.upstreamModel);
     },
