@@ -46,6 +46,10 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
+`openai-video@1.0.7` 在上游回报 0 秒时保留提交时预留的秒数。有效的分辨率仍会参与结算。
+
+`video-generation@2.0.8` 要求 multipart 中每个已提供的文本字段恰好有一个值。空数组 `[]` 和重复值会被拒绝，`seconds: [""]` 表示传入一个空字符串。对支持指定时长的模型，时长缺省、为 `null` 或空字符串时使用模型默认值，其他输入须为符合模型要求的数字或数字字符串。提交和提取计费用量时缺少 `ctx.model` 会直接报错。
+
 `openai-video@1.0.6` 和 `video-generation@2.0.7` 修复了安装弹窗中「部分插件信息无法读取」的提示。插件市场可直接从源码预览模型列表和支持的接口。
 
 `openai-video@1.0.5` 修复了同时指定分辨率名和像素尺寸时丢失竖屏方向的问题。`video-generation@2.0.6` 在完成结算时分别从 `output`、`result`、`video` 和响应顶层读取有效时长与分辨率。通过 OpenAI Videos multipart 同时提交 `input_reference` URL 和文件时，厂商与 `new_api` 上游均会收到两种参考图。
@@ -71,9 +75,11 @@ npm run check
 
 两个视频插件共用 `catalog/models.mjs` 中的公开模型 ID、系列和默认分辨率，以及 `catalog/resolutions.mjs` 中的分辨率与像素尺寸。`shared/video-input.mjs` 处理 Responses 文本和图片提取、multipart 元数据解析。`shared/video-output.mjs` 处理视频下载、流式事件和最终输出。各插件单独定义时长、计费和参考图规则。
 
-新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换两个 `plugin.js` 中标记的共享代码块，并从模型目录生成专供 `meta.models` 使用的静态列表。运行时代码应使用 `MODEL_NAMES`，引用导出的 `meta` 会导致宿主跳过静态预览。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
+新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换当前视频插件 `plugin.js` 中标记的共享代码块，并从模型目录生成专供 `meta.models` 使用的静态列表。运行时代码应使用 `MODEL_NAMES`，引用导出的 `meta` 会导致宿主跳过静态预览。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
 
 市场发布和宿主加载使用独立的 `plugins/<key>/plugin.js`，元数据以该文件导出的 `meta` 为准。修改已发布插件必须递增 `meta.version`。新增插件采用同一目录布局并补充行为回归。
+
+下架时删除整个 `plugins/<key>/` 目录，发布该提交后市场索引会移除对应条目。保留目录但缺少 `plugin.js` 会导致校验失败。仓库至少需保留一个插件。重新上架时仍会校验历史版本和源码哈希。
 
 PR 和 main 的 CI 只验证。发布时在 GitHub Actions 手动运行 `Publish marketplace`，选择 main 中已经合并的完整 commit SHA（留空使用工作流提交）。工作流重新验证所选提交，再用工作流所在提交的发布脚本核对 `marketplace` 分支中 `index.json` 的完整历史。每个插件按 SemVer 独立校验，低于历史最高版本或同一版本对应不同 SHA256 时，发布失败。相同版本、相同内容会沿用原路径和 SHA256。工作流原子更新索引，每个插件只列出当前版本，源文件 URL 固定到 40 位 commit SHA。
 
@@ -83,7 +89,7 @@ PR 和 main 的 CI 只验证。发布时在 GitHub Actions 手动运行 `Publish
 node scripts/prepare-release.mjs --revision <40-character-main-SHA>
 ```
 
-脚本要求发布输入已提交、当前 checkout 与指定 SHA 一致，输出位于被 git 忽略的 `.release/marketplace/`。本地验收可用 `--remote /path/to/test.git --output .release/test` 指向临时 bare 仓库。
+脚本要求发布输入已提交、当前 checkout 与指定 SHA 一致，输出位于被 git 忽略的 `.release/marketplace/`，该目录必须为空（先删除旧预览或用 `--output` 指定新目录）。`npm run index` 只对照 `--previous` 指定的单个索引，不读取 `marketplace` 分支的完整历史，结果仅供参考，正式发布以 `prepare-release.mjs` 为准。本地验收可用 `--remote /path/to/test.git --output .release/test` 指向临时 bare 仓库。
 
 ## 许可与来源
 

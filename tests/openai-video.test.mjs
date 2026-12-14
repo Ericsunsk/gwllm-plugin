@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { videoRequests } from "./video-requests.mjs";
-import * as plugin from "../plugins/openai-video/plugin.js";
+import { videoTestSuite } from "./helpers/video-requests.mjs";
 
 const base = { baseUrl: "https://upstream.example", apiKey: "test-key", model: "seedance-2.0", upstreamModel: "provider/mapped-id" };
 const image = "https://cdn.example/reference.png";
-const surfaces = videoRequests(plugin, base.model);
+const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.6");
+  assert.equal(plugin.meta.version, "1.0.7");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -221,11 +219,14 @@ test("OpenAI Video uses the same submission and polling paths for vendor and new
   assert.throws(() => plugin.buildContentRequest({ artifactKey: "video", clientRequest: { method: "POST" } }), /Unsupported content method/);
 });
 
-test("completion facts accept explicit measured zero and fractions, and retain reservations for invalid or missing usage", () => {
-  for (const seconds of [0, 2.5, "8", 3600]) assert.deepEqual(plugin.extractUsageOnComplete(base, {}, { seconds }), { seconds: Number(seconds) });
-  for (const seconds of [-1, 3601, Infinity, "NaN", "", null, true, [], {}]) assert.equal(plugin.extractUsageOnComplete(base, {}, { seconds }), null);
+test("completion accepts positive fractional seconds and preserves reserved seconds for zero, invalid or missing durations", () => {
+  for (const seconds of [2.5, "8", 3600]) assert.deepEqual(plugin.extractUsageOnComplete(base, {}, { seconds }), { seconds: Number(seconds) });
+  for (const seconds of [0, "0", -1, 3601, Infinity, "NaN", "", null, true, [], {}]) assert.equal(plugin.extractUsageOnComplete(base, {}, { seconds }), null);
   assert.equal(plugin.extractUsageOnComplete(base, {}, {}), null);
-  assert.deepEqual(plugin.extractUsageOnComplete(base, {}, { seconds: 0, duration: 8, size: "1080x1920" }), { seconds: 0, resolution: "1080p" });
+  const reserved = plugin.extractUsage({ ...base, requestBody: { prompt: "p", seconds: 6, size: "720p" } });
+  const completed = plugin.extractUsageOnComplete(base, {}, { seconds: 0, duration: 8, size: "1080x1920" });
+  assert.deepEqual(completed, { resolution: "1080p" });
+  assert.deepEqual({ ...reserved, ...completed }, { seconds: 6, resolution: "1080p" });
   assert.deepEqual(plugin.extractUsageOnComplete(base, {}, { duration: 8, size: "bad" }), { seconds: 8 });
   assert.equal(plugin.extractUsageOnComplete({ model: "seedance-2.0-fast", upstreamModel: "provider/id" }, {}, { size: "7680x4320" }), null);
   assert.equal(plugin.extractUsage({ ...base, usagePurpose: "billing_ratios" }), null);

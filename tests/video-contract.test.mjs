@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { canonicalModel, MODEL_NAMES, VIDEO_MODELS } from "../catalog/models.mjs";
 import { parseVideoSize } from "../catalog/resolutions.mjs";
-import * as openaiVideo from "../plugins/openai-video/plugin.js";
-import * as videoGeneration from "../plugins/video-generation/plugin.js";
+import { videoPluginKeys } from "../scripts/plugin-files.mjs";
 import { responsesContent } from "../shared/video-input.mjs";
-import { videoRequests } from "./video-requests.mjs";
+import { videoRequests } from "./helpers/video-requests.mjs";
 
+const keys = await videoPluginKeys();
 const models = ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0", "happywan", "happywan-prime"];
 const dimensions = {
   "480p": "854x480",
@@ -30,7 +30,7 @@ test("the runtime model catalog is immutable and independent of marketplace meta
   assert.ok(Object.isFrozen(MODEL_NAMES));
   assert.ok(Object.isFrozen(VIDEO_MODELS));
   for (const model of models) assert.ok(Object.isFrozen(VIDEO_MODELS[model]), model);
-  for (const key of ["openai-video", "video-generation"]) {
+  for (const key of keys) {
     const isolated = await import(`../plugins/${key}/plugin.js?preview-isolation`);
     const [first] = isolated.meta.models;
     isolated.meta.models[0] = "preview-only";
@@ -49,46 +49,52 @@ test("catalog lookups trim strings and treat other types as unsupported", () => 
   }
 });
 
-test("Responses keeps valid image URLs and applies each plugin's invalid image policy", () => {
-  const url = "https://cdn.example/valid.jpg";
-  for (const image_url of [undefined, {}, " ", { url: [url] }, { url: { toString: null } }]) {
-    const input = ["p", { type: "input_image", image_url }, { type: "image_url", image_url: { url } }];
-    assert.deepEqual(responsesContent(input).images, [url]);
-    assert.throws(() => videoRequests(openaiVideo, "happywan").responses({ input }), /Reference images must be non-empty URL strings/);
-    assert.deepEqual(videoRequests(videoGeneration, "happywan").responses({ input }).requestBody.images, [url]);
-  }
-});
-
-test("Responses preserves each plugin's prompt priority and image limits for mixed input", () => {
-  const image = "https://cdn.example/first.jpg";
-  const second = "https://cdn.example/second.jpg";
-  const value = {
-    prompt: "explicit",
-    input_reference: image,
-    input: [
-      "first",
-      {
-        content: [
-          { type: "input_text", text: "second" },
-          { type: "image_url", image_url: { url: image } },
-        ],
-      },
-    ],
-  };
-  const decode = (plugin) => plugin.protocols.openai_responses.decodeRequest({ model: "happywan", body: { kind: "json", value } }).requestBody;
-  assert.equal(decode(openaiVideo).prompt, "first\nsecond");
-  assert.equal(decode(openaiVideo).input_reference, image);
-  assert.equal(decode(videoGeneration).prompt, "explicit");
-  assert.deepEqual(decode(videoGeneration).images, [image]);
-  value.input.push({ type: "input_image", image_url: second });
-  assert.throws(() => decode(openaiVideo), /Only one/);
-  assert.deepEqual(decode(videoGeneration).images, [image, second]);
-});
-
-for (const plugin of [openaiVideo, videoGeneration]) {
+for (const key of keys) {
+  const plugin = await import(`../plugins/${key}/plugin.js`);
   const { meta } = plugin;
+  const isOpenAI = key === "openai-video";
   const surfaces = videoRequests(plugin);
   const upstream = { baseUrl: "https://upstream.example", upstreamModel: "Vendor/Mapped-ID", apiKey: "test-key" };
+
+  test(`${key} applies its Responses image policy when only some URLs are valid`, () => {
+    const url = "https://cdn.example/valid.jpg";
+    for (const image_url of [undefined, {}, " ", { url: [url] }, { url: { toString: null } }]) {
+      const input = ["p", { type: "input_image", image_url }, { type: "image_url", image_url: { url } }];
+      assert.deepEqual(responsesContent(input).images, [url]);
+      if (isOpenAI) assert.throws(() => surfaces.responses({ input }, "happywan"), /Reference images must be non-empty URL strings/);
+      else assert.deepEqual(surfaces.responses({ input }, "happywan").requestBody.images, [url]);
+    }
+  });
+
+  test(`${key} preserves Responses prompt priority and image limits for mixed input`, () => {
+    const image = "https://cdn.example/first.jpg";
+    const second = "https://cdn.example/second.jpg";
+    const value = {
+      prompt: "explicit",
+      input_reference: image,
+      input: [
+        "first",
+        {
+          content: [
+            { type: "input_text", text: "second" },
+            { type: "image_url", image_url: { url: image } },
+          ],
+        },
+      ],
+    };
+    const decode = () => surfaces.responses(value, "happywan").requestBody;
+    const body = decode();
+    value.input.push({ type: "input_image", image_url: second });
+    if (isOpenAI) {
+      assert.equal(body.prompt, "first\nsecond");
+      assert.equal(body.input_reference, image);
+      assert.throws(decode, /Only one/);
+    } else {
+      assert.equal(body.prompt, "explicit");
+      assert.deepEqual(body.images, [image]);
+      assert.deepEqual(decode().images, [image, second]);
+    }
+  });
 
   test(`${meta.key} canonicalizes public models and preserves mapped upstream IDs`, () => {
     const upstreamModel = "Vendor/MiniMax-H3_Wan3.0";
@@ -102,7 +108,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
       assert.equal(intent.model, "minimax-h3");
       const request = plugin.buildSubmitRequest({ ...upstream, model: intent.model, upstreamModel, requestBody: intent.requestBody });
       assert.equal(request.body.model, upstreamModel);
-      if (plugin === videoGeneration) assert.match(request.url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
+      if (!isOpenAI) assert.match(request.url, /Vendor%2FMiniMax-H3_Wan3\.0$/);
     }
   });
 
@@ -112,7 +118,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
     for (const protocol of Object.values(plugin.protocols)) {
       const intent = protocol.decodeRequest({ model: ctx.model, upstreamModel: ctx.upstreamModel, body });
       assert.equal(intent.model, "happywan");
-      assert.equal(intent.requestBody.model, plugin === openaiVideo ? "happywan" : ctx.upstreamModel);
+      assert.equal(intent.requestBody.model, isOpenAI ? "happywan" : ctx.upstreamModel);
     }
     for (const upstreamModel of [undefined, "", "   "]) {
       assert.equal(plugin.buildSubmitRequest({ ...ctx, upstreamModel }).body.model, "happywan");
@@ -130,7 +136,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
 
   test(`${meta.key} rejects malformed requests consistently at decode, submission and billing`, () => {
     const model = "happywan";
-    const missing = plugin === openaiVideo ? /Request body must be an object/ : /input is required/;
+    const missing = isOpenAI ? /Request body must be an object/ : /input is required/;
     assert.throws(() => plugin.buildSubmitRequest({ model }), missing);
     assert.throws(() => plugin.extractUsage({ model }), missing);
     const unsupported = /unsupported video (size|resolution)/i;
@@ -229,7 +235,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
     test(`${meta.key} ${name} defaults agree with usage examples`, () => {
       for (const model of models) {
         const value = { prompt: "p" };
-        if (model === "minimax-h3" && plugin === videoGeneration) value.input_reference = "https://cdn.example/ref.jpg";
+        if (model === "minimax-h3" && !isOpenAI) value.input_reference = "https://cdn.example/ref.jpg";
         const intent = decode(value, model);
         const ctx = { ...upstream, model, requestBody: intent.requestBody };
         const profile = meta.usageProfiles.find((entry) => entry.models.includes(model));
@@ -237,7 +243,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
         assert.equal(intent.modelVariant, facts.resolution, model);
         assert.deepEqual(plugin.extractUsage(ctx), facts, model);
         const size = plugin.buildSubmitRequest(ctx).body.size;
-        if (plugin === openaiVideo) assert.equal(size, dimensions[facts.resolution], model);
+        if (isOpenAI) assert.equal(size, dimensions[facts.resolution], model);
         else assert.equal(size, model === "minimax-h3" ? "768P" : "720p", model);
       }
     });
@@ -254,7 +260,7 @@ for (const plugin of [openaiVideo, videoGeneration]) {
           assert.equal(body.model, ctx.upstreamModel, label);
           const usage = plugin.extractUsage(ctx);
           assert.equal(usage.resolution, resolution, label);
-          if (plugin === openaiVideo) {
+          if (isOpenAI) {
             assert.equal(body.size, pixels, label);
             assert.deepEqual(usage, { seconds: 5, resolution }, label);
             assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, body), usage, label);

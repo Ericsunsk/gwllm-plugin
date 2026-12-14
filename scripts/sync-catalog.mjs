@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { createScript } from "node:vm";
+import { videoPluginKeys } from "./plugin-files.mjs";
 
 const { values } = parseArgs({ options: { check: { type: "boolean" } } });
 const root = new URL("../", import.meta.url);
@@ -23,7 +24,7 @@ const { MODEL_NAMES } = await import("../catalog/models.mjs");
 const previewModels = ["const PREVIEW_MODELS = [", ...MODEL_NAMES.map((model) => `  ${JSON.stringify(model)},`), "];"].join("\n");
 const definitions = [begin, ...blocks, previewModels, end].join("\n\n");
 const updates = [];
-for (const key of ["openai-video", "video-generation"]) {
+for (const key of await videoPluginKeys()) {
   const path = `plugins/${key}/plugin.js`;
   const file = new URL(path, root);
   const source = await readFile(file, "utf8");

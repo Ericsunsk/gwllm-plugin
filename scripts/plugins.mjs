@@ -1,9 +1,10 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import semver from "semver";
+import { pluginKeys } from "./plugin-files.mjs";
 
 // Keep the host's schema snapshot unchanged; the host remains the final admission boundary.
 export async function loadPlugins(root) {
@@ -11,17 +12,15 @@ export async function loadPlugins(root) {
   const ajv = new Ajv2020({ allErrors: true, strict: false });
   addFormats(ajv);
   const validate = ajv.compile(schema);
-  const entries = await readdir(join(root, "plugins"), { withFileTypes: true });
   const plugins = [];
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name, "en"))) {
-    if (!entry.isDirectory()) continue;
-    const relativePath = `plugins/${entry.name}/plugin.js`;
+  for (const key of await pluginKeys(root)) {
+    const relativePath = `plugins/${key}/plugin.js`;
     const file = join(root, relativePath);
     const module = await import(pathToFileURL(file));
     // Normalize metadata as the host does before validating it as JSON.
     const meta = JSON.parse(JSON.stringify(module.meta));
     if (!validate(meta)) throw new Error(`${relativePath}: ${ajv.errorsText(validate.errors)}`);
-    if (meta.key !== entry.name) throw new Error(`${relativePath}: directory must equal meta.key`);
+    if (meta.key !== key) throw new Error(`${relativePath}: directory must equal meta.key`);
     if (!/^[a-z][a-z0-9-]{0,29}$/.test(meta.key)) throw new Error(`${relativePath}: invalid plugin key`);
     if (semver.valid(meta.version) !== meta.version) throw new Error(`${relativePath}: invalid version`);
     for (const hook of ["buildSubmitRequest", "parseSubmitResponse", "buildQueryRequest", "parseTaskResult"]) {
@@ -40,6 +39,5 @@ export async function loadPlugins(root) {
     }
     plugins.push({ meta, relativePath, source: await readFile(file) });
   }
-  if (!plugins.length) throw new Error("No plugins found");
   return plugins;
 }

@@ -1,3 +1,13 @@
+import test from "node:test";
+import { videoPluginKeys } from "../../scripts/plugin-files.mjs";
+
+export async function videoTestSuite(key, defaultModel) {
+  const keys = await videoPluginKeys();
+  if (!keys.includes(key)) return { test: test.skip, surfaces: {} };
+  const plugin = await import(`../../plugins/${key}/plugin.js`);
+  return { test, plugin, surfaces: videoRequests(plugin, defaultModel) };
+}
+
 export function videoRequests(plugin, defaultModel) {
   const { openai_video: video, openai_responses: responses } = plugin.protocols;
   const requests = {

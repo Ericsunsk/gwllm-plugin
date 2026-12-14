@@ -222,7 +222,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.7",
+  version: "2.0.8",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -276,7 +276,7 @@ function requestDuration(req, model, rule) {
   if (!rule) return undefined;
   const value = req.duration !== undefined ? req.duration : req.seconds;
   if (value === undefined || value === null || value === "") return defaultSeconds(rule);
-  const seconds = Number(value);
+  const seconds = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
   if (validSeconds(seconds, rule)) return seconds;
   if (rule.fixed !== undefined) throw new Error(model + " duration must be " + rule.fixed + " seconds");
   throw new Error("Video duration must be an integer between " + rule.min + " and " + rule.max + " seconds");
@@ -394,7 +394,7 @@ export const native = {
 };
 
 export function buildSubmitRequest(ctx) {
-  const { body, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model, H3_MODEL), ctx.upstreamModel);
+  const { body, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model), ctx.upstreamModel);
   const headers = { Accept: "application/json", Authorization: "Bearer " + ctx.apiKey };
   const request = { url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(body.model), method: "POST", headers, action };
   const files = Array.isArray(ctx.files) ? ctx.files : [];
@@ -427,7 +427,7 @@ export function parseSubmitResponse(_ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  return normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model, H3_MODEL), ctx.upstreamModel).facts;
+  return normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model), ctx.upstreamModel).facts;
 }
 
 export function buildQueryRequest(ctx) {
@@ -472,7 +472,7 @@ function videoRequest(body) {
   }
   const req = {};
   for (const [name, values] of Object.entries(body.fields || {})) {
-    if (values.length > 1) throw new Error(name + " must be provided once");
+    if (values.length !== 1) throw new Error(name + " must be provided once");
     req[name] = values[0];
   }
   const references = req.input_reference ? [req.input_reference] : [];

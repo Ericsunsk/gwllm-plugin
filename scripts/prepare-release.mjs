@@ -21,7 +21,7 @@ const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8"
 const head = git("rev-parse", "HEAD");
 const revision = values.revision || head;
 if (!/^[a-f0-9]{40}$/.test(revision) || head !== revision) throw new Error("Check out the exact release commit first");
-if (git("status", "--porcelain", "--", "plugins", "catalog", "shared", "contract", "scripts", "package.json", "package-lock.json"))
+if (git("status", "--porcelain", "--", "plugins", "catalog", "shared", "contract", "scripts", "package.json", "package-lock.json", "LICENSE", "NOTICE"))
   throw new Error("Commit release inputs before publication");
 const plugins = await loadPlugins(root);
 for (const plugin of plugins) {

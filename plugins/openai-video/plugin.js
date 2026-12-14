@@ -181,7 +181,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.6",
+  version: "1.0.7",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -335,11 +335,11 @@ export function parseTaskResult(_ctx, body) {
 export function extractUsageOnComplete(task, _result, body) {
   const facts = {};
   if (!plainObject(body)) return null;
-  // Providers can report measured zero or fractional seconds even though submissions require integers.
+  // Providers can report fractional seconds; a zero report is omitted so the host keeps the reserved seconds.
   const reported = body.seconds === undefined ? body.duration : body.seconds;
   if (typeof reported === "number" || text(reported)) {
     const seconds = Number(reported);
-    if (Number.isFinite(seconds) && seconds >= 0 && seconds <= DURATION.max) facts.seconds = seconds;
+    if (Number.isFinite(seconds) && seconds > 0 && seconds <= DURATION.max) facts.seconds = seconds;
   }
   const size = parseVideoSize(body.size);
   if (size && canonicalModel(task?.model)) facts.resolution = size.resolution;

@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { videoRequests } from "./video-requests.mjs";
-import * as plugin from "../plugins/video-generation/plugin.js";
+import { videoTestSuite } from "./helpers/video-requests.mjs";
 
 const base = { baseUrl: "https://upstream.example", apiKey: "test-key", model: "minimax-h3", upstreamModel: "mapped/provider-id" };
 const image = "https://cdn.example/reference.jpg";
-
-const surfaces = videoRequests(plugin, base.model);
+const { test, plugin, surfaces } = await videoTestSuite("video-generation", base.model);
 
 for (const [name, decode] of Object.entries(surfaces)) {
   test(`${name}: H3 resolution routing preserves mapped ID, normalized usage and request fields`, () => {
@@ -39,7 +36,7 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.7");
+  assert.equal(plugin.meta.version, "2.0.8");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -158,6 +155,18 @@ test("resolution precedence is identical for routing and usage", () => {
   }
 });
 
+test("multipart requires one duration value and treats a single empty string as the default", () => {
+  const decode = (seconds) =>
+    plugin.protocols.openai_video.decodeRequest({
+      model: base.model,
+      body: { kind: "multipart", fields: { prompt: ["p"], images: [image], seconds } },
+    });
+  assert.throws(() => decode([]), /seconds must be provided once/);
+  assert.throws(() => decode(["5", "10"]), /seconds must be provided once/);
+  assert.equal(decode([""]).requestBody.seconds, 5);
+  assert.equal(decode(["10"]).requestBody.seconds, 10);
+});
+
 test("multipart preserves multiple opaque file references and metadata without decoding file bytes", () => {
   const files = [
     { field: "input_reference", ref: "request_file:input_reference", filename: "one.png", mimeType: "image/png" },
@@ -209,6 +218,10 @@ test("multipart preserves multiple opaque file references and metadata without d
     /provided once/
   );
   assert.throws(() => plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { ...body, files: [{ field: "wrong" }] } }), /unexpected file/);
+  assert.throws(
+    () => plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { ...body, fields: { ...body.fields, size: [] } } }),
+    /provided once/
+  );
 });
 
 test("multipart preserves an input_reference URL alongside an uploaded reference on both upstreams", () => {
@@ -265,4 +278,12 @@ test("polling failure and unknown statuses stay explicit", () => {
 test("Video Generation still requires the artifact for a repeated success", () => {
   const task = { status: "SUCCESS" };
   assert.throws(() => plugin.protocols.openai_responses.renderEvents({}, task, task), /artifact is unavailable/);
+});
+
+test("submission rejects a missing model and non-scalar durations instead of falling back", () => {
+  assert.throws(() => plugin.buildSubmitRequest({ ...base, model: undefined, requestBody: { prompt: "p" } }), /model is required/);
+  assert.throws(() => plugin.extractUsage({ ...base, model: "", requestBody: { prompt: "p" } }), /model is required/);
+  for (const duration of [[10], { value: 10 }, true]) {
+    assert.throws(() => plugin.buildSubmitRequest({ ...base, requestBody: { prompt: "p", images: [image], duration } }), /duration/);
+  }
 });

@@ -11,9 +11,8 @@ export function buildIndex(plugins, previous, repository, revision, history = []
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("Invalid GitHub repository");
   if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error("Release revision must be a full commit SHA");
   const findRelease = releaseLookup(previous, history);
-  const entries = new Map(
-    (previous?.plugins || []).map((plugin) => [plugin.key, { ...plugin, versions: plugin.versions.filter((version) => version.version === plugin.latest) }])
-  );
+  // The index lists exactly the plugins in this revision; removed plugins are delisted, while history still constrains their versions.
+  const entries = new Map();
   for (const { meta, source, relativePath } of plugins) {
     const sha256 = createHash("sha256").update(source).digest("hex");
     const released = findRelease(meta, sha256);

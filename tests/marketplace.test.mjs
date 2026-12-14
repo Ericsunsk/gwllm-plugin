@@ -9,8 +9,9 @@ import { loadPlugins } from "../scripts/plugins.mjs";
 import { readReleaseHistory } from "../scripts/release-history.mjs";
 
 const plugins = await loadPlugins(fileURLToPath(new URL("../", import.meta.url)));
-const plugin = plugins.find(({ meta }) => meta.key === "video-generation");
-const { meta, source } = plugin;
+const meta = { key: "sample", version: "2.0.0", apiVersion: 1 };
+const source = Buffer.from("original version");
+const plugin = { meta, source, relativePath: "plugins/sample/plugin.js" };
 const repository = "Ericsunsk/gwllm-plugin";
 const revision = "a".repeat(40);
 
@@ -67,12 +68,12 @@ test("an unreadable marketplace index identifies the revision and preserves the 
   );
 });
 
-test("index v1 publishes both plugins with their actual metadata, SHA256 and immutable source URL", async () => {
+test("index v1 publishes every current plugin with its actual metadata, SHA256 and immutable source URL", async () => {
   const index = buildIndex(plugins, null, repository, revision);
   assert.equal(index.indexVersion, 1);
   assert.deepEqual(
     index.plugins.map((entry) => entry.key),
-    ["openai-video", "video-generation"]
+    plugins.map((entry) => entry.meta.key)
   );
   for (const entry of index.plugins) {
     const manifest = plugins.find((item) => item.meta.key === entry.key).meta;
@@ -105,7 +106,7 @@ test("a new version replaces the previous marketplace version without mutating t
   assert.deepEqual(next.plugins[0].versions, [
     {
       version: "2.1.0",
-      path: `https://raw.githubusercontent.com/${repository}/${"b".repeat(40)}/plugins/video-generation/plugin.js`,
+      path: `https://raw.githubusercontent.com/${repository}/${"b".repeat(40)}/plugins/sample/plugin.js`,
       sha256: createHash("sha256").update(updated.source).digest("hex"),
       minApiVersion: 1,
       kind: "task",
@@ -123,6 +124,18 @@ test("republishing a legacy index prunes old versions and preserves the current 
   assert.deepEqual(next, current);
   assert.equal(previous.plugins[0].versions.length, 2);
   assert.throws(() => buildIndex([{ ...plugin, source: Buffer.from("changed") }], previous, repository, revision), /bump meta.version/);
+});
+
+test("a plugin removed from the repository is delisted but its history still constrains republication", () => {
+  const other = { ...plugin, meta: { ...meta, key: "other", version: "1.0.0" }, relativePath: "plugins/other/plugin.js" };
+  const previous = buildIndex([plugin, other], null, repository, revision);
+  const next = buildIndex([plugin], previous, repository, "b".repeat(40));
+  assert.deepEqual(
+    next.plugins.map((entry) => entry.key),
+    [meta.key]
+  );
+  assert.throws(() => buildIndex([plugin, { ...other, meta: { ...other.meta, version: "0.9.0" } }], next, repository, "c".repeat(40), [previous]), /downgrade/);
+  assert.throws(() => buildIndex([plugin, { ...other, source: Buffer.from("changed") }], next, repository, "c".repeat(40), [previous]), /bump meta.version/);
 });
 
 test("marketplace versions advance in SemVer order, including prereleases", () => {
