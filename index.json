@@ -19,7 +19,8 @@
         "veo-3.1",
         "wan-3.0",
         "happywan",
-        "happywan-prime"
+        "happywan-prime",
+        "muse-video"
       ],
       "protocols": [
         {
@@ -32,12 +33,12 @@
         },
         "openai_video"
       ],
-      "latest": "1.0.7",
+      "latest": "1.0.8",
       "versions": [
         {
-          "version": "1.0.7",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/a75aeafba74fb70703c890b9cb7d00f7809a1503/plugins/openai-video/plugin.js",
-          "sha256": "f77101049f5c79ad8b02346b9f160a8019459c1ccef59cc211cee9f4cf74d650",
+          "version": "1.0.8",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/dafa2be7f3e186a29f9f23360eac8aed66df582d/plugins/openai-video/plugin.js",
+          "sha256": "16e23c3aa19ba07cdc4fab2cacbe4d79b1a99a8ce193701751df1458e978ce1d",
           "minApiVersion": 1,
           "kind": "task"
         }
@@ -59,7 +60,8 @@
         "veo-3.1",
         "wan-3.0",
         "happywan",
-        "happywan-prime"
+        "happywan-prime",
+        "muse-video"
       ],
       "protocols": [
         {
@@ -72,12 +74,12 @@
         },
         "openai_video"
       ],
-      "latest": "2.0.8",
+      "latest": "2.0.9",
       "versions": [
         {
-          "version": "2.0.8",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/a75aeafba74fb70703c890b9cb7d00f7809a1503/plugins/video-generation/plugin.js",
-          "sha256": "1b395cdd2936977e8c9215ed98a61bb2899fcac7b8b8a9fecd0f2aea345edb8c",
+          "version": "2.0.9",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/dafa2be7f3e186a29f9f23360eac8aed66df582d/plugins/video-generation/plugin.js",
+          "sha256": "360d3d36fc383686906365f57a8a8fff06a5c9523bd1dc31e80919adebaaf038",
           "minApiVersion": 1,
           "kind": "task"
         }
