@@ -6,7 +6,7 @@ const image = "https://cdn.example/reference.png";
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.8");
+  assert.equal(plugin.meta.version, "1.0.9");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -39,9 +39,14 @@ test("HappyWan and Muse Video accept the OpenAI Video duration range across all 
         const intent = decode({ prompt: "p", seconds, size: "4k" }, model);
         const ctx = { ...base, model, requestBody: intent.requestBody };
         const request = plugin.buildSubmitRequest(ctx);
-        assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds, size: "3840x2160" });
-        assert.deepEqual(plugin.extractUsage(ctx), { seconds, resolution: "4k" });
-        assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, request.body), { seconds, resolution: "4k" });
+        const expected = { model: base.upstreamModel, prompt: "p", seconds };
+        if (model !== "muse-video") expected.size = "3840x2160";
+        assert.deepEqual(request.body, expected);
+        const reserved = plugin.extractUsage(ctx);
+        assert.deepEqual(reserved, { seconds, resolution: "4k" });
+        const completed = plugin.extractUsageOnComplete(ctx, {}, request.body);
+        assert.deepEqual(completed, model === "muse-video" ? { seconds } : reserved);
+        assert.deepEqual({ ...reserved, ...completed }, reserved);
       }
       for (const seconds of [0, 1.5, 3601]) assert.throws(() => decode({ prompt: "p", seconds }, model), /duration must be an integer/);
     }

@@ -10,7 +10,7 @@ export const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p" }),
+  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true }),
 });
 export const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 

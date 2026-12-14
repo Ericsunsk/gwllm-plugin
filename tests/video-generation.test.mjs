@@ -36,7 +36,7 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.9");
+  assert.equal(plugin.meta.version, "2.0.10");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -66,7 +66,9 @@ test("Wan, HappyWan and Muse Video use resolution-only billing across native and
       const ctx = { ...base, model: intent.model, requestBody: intent.requestBody };
       const request = plugin.buildSubmitRequest(ctx);
       assert.equal(request.url, "https://upstream.example/v1/videos/generations/mapped%2Fprovider-id");
-      assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", size: "4k" });
+      const expected = { model: base.upstreamModel, prompt: "p" };
+      if (model !== "muse-video") expected.size = "4k";
+      assert.deepEqual(request.body, expected);
       assert.deepEqual(plugin.extractUsage(ctx), { resolution: "4k" });
       assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { duration: 10, size: "1920x1080" } }), { resolution: "1080p" });
     }

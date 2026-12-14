@@ -67,6 +67,12 @@ for (const key of keys) {
   const surfaces = videoRequests(plugin);
   const upstream = { baseUrl: "https://upstream.example", upstreamModel: "Vendor/Mapped-ID", apiKey: "test-key" };
 
+  function assertUpstreamSize(body, model, resolution, pixels = dimensions[resolution]) {
+    if (model === "muse-video") assert.equal(Object.hasOwn(body, "size"), false, model);
+    else if (isOpenAI) assert.equal(body.size, pixels, model);
+    else assert.equal(body.size, model === "minimax-h3" ? resolution.toUpperCase() : resolution, model);
+  }
+
   test(`${key} applies its Responses image policy when only some URLs are valid`, () => {
     const url = "https://cdn.example/valid.jpg";
     for (const image_url of [undefined, {}, " ", { url: [url] }, { url: { toString: null } }]) {
@@ -230,7 +236,7 @@ for (const key of keys) {
   });
 
   test(`${meta.key} rejects unsupported sizes at decode and submission and ignores invalid completion sizes`, () => {
-    for (const model of ["wan-3.0", "seedance-2.5"]) {
+    for (const model of ["wan-3.0", "seedance-2.5", "muse-video"]) {
       const unsupported = /[Uu]nsupported video (size|resolution)/;
       for (const decode of Object.values(surfaces)) {
         for (const size of ["8K", "7680x4320", "4320x7680"]) assert.throws(() => decode({ prompt: "p", size }, model), unsupported);
@@ -239,6 +245,28 @@ for (const key of keys) {
       assert.throws(() => plugin.buildSubmitRequest(ctx), unsupported);
       assert.throws(() => plugin.extractUsage(ctx), unsupported);
       assert.equal(plugin.extractUsageOnComplete(ctx, {}, { size: "7680x4320", output: { size: "8k" } }), null);
+    }
+  });
+
+  test(`${key} omits size for Muse Video uploads while retaining the selected billing resolution`, () => {
+    const file = { field: "input_reference", ref: "request_file:input_reference", filename: "ref.png", mimeType: "image/png" };
+    const intent = surfaces.multipart({ prompt: "p", resolution: "1080p" }, "muse-video", [file]);
+    assert.equal(intent.modelVariant, "1080p");
+    for (const kind of ["vendor", "new_api"]) {
+      const ctx = { ...upstream, upstream: { kind }, model: intent.model, requestBody: intent.requestBody, files: [file] };
+      const request = plugin.buildSubmitRequest(ctx);
+      if (!isOpenAI && kind === "new_api") {
+        assert.equal(Object.hasOwn(request.body, "size"), false);
+        assert.equal(request.body.images[0].__fileRef, file.ref);
+      } else {
+        assert.equal(request.bodyType, "multipart");
+        assert.equal(
+          request.parts.some((part) => part.name === "size"),
+          false
+        );
+        assert.ok(request.parts.some((part) => part.fileRef === file.ref));
+      }
+      assert.equal(plugin.extractUsage(ctx).resolution, "1080p");
     }
   });
 
@@ -253,9 +281,8 @@ for (const key of keys) {
         const facts = profile.examples[0].facts;
         assert.equal(intent.modelVariant, facts.resolution, model);
         assert.deepEqual(plugin.extractUsage(ctx), facts, model);
-        const size = plugin.buildSubmitRequest(ctx).body.size;
-        if (isOpenAI) assert.equal(size, dimensions[facts.resolution], model);
-        else assert.equal(size, model === "minimax-h3" ? "768P" : "720p", model);
+        const { body } = plugin.buildSubmitRequest(ctx);
+        assertUpstreamSize(body, model, facts.resolution);
       }
     });
 
@@ -271,12 +298,11 @@ for (const key of keys) {
           assert.equal(body.model, ctx.upstreamModel, label);
           const usage = plugin.extractUsage(ctx);
           assert.equal(usage.resolution, resolution, label);
+          assertUpstreamSize(body, model, resolution, pixels);
           if (isOpenAI) {
-            assert.equal(body.size, pixels, label);
             assert.deepEqual(usage, { seconds: 5, resolution }, label);
-            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, body), usage, label);
+            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { seconds: body.seconds, size: pixels }), usage, label);
           } else {
-            assert.equal(body.size, model === "minimax-h3" ? resolution.toUpperCase() : resolution, label);
             assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { size, seconds: 5 } }), usage, label);
           }
         }

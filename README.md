@@ -26,7 +26,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
-当前策略为缺省 5 秒、允许整数 1–3600 秒，实际可用时长由供应商决定。`seconds` 和别名 `duration` 双写必须相同。`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。两个明确尺寸方向冲突时，请求会被拒绝。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
+当前策略为缺省 5 秒、允许整数 1–3600 秒，实际可用时长由供应商决定。`seconds` 和别名 `duration` 双写必须相同。`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，两个明确尺寸方向冲突时，请求会被拒绝。
+
+`muse-video` 的分辨率用于站内路由和计费，实际输出尺寸由上游决定。其他模型按明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
 
 | 分辨率 | 默认出站尺寸 |
 | ------ | ------------ |
@@ -45,6 +47,8 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.9` 和 `video-generation@2.0.10` 修复了 Muse Video 提交时上游返回 `size is invalid` 的问题。两个插件对 `muse-video` 的上游 JSON 和 multipart 请求均省略 `size`，包括客户端显式指定尺寸的情况。
 
 `openai-video@1.0.8` 和 `video-generation@2.0.9` 新增 Muse Video（`muse-video`），默认分辨率为 `720p`。`openai-video` 按秒数和分辨率计费，默认 5 秒。`video-generation` 只按分辨率计费，时长由上游决定。启用时请按渠道实际支持的档位配置模型映射和价格。
 

@@ -14,7 +14,7 @@ const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p" }),
+  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true }),
 });
 const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
@@ -224,7 +224,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.9",
+  version: "2.0.10",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -396,7 +396,8 @@ export const native = {
 };
 
 export function buildSubmitRequest(ctx) {
-  const { body, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model), ctx.upstreamModel);
+  const { model, body, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model), ctx.upstreamModel);
+  if (VIDEO_MODELS[model].omitUpstreamSize) delete body.size;
   const headers = { Accept: "application/json", Authorization: "Bearer " + ctx.apiKey };
   const request = { url: apiRoot(ctx) + "/v1/videos/generations/" + encodeURIComponent(body.model), method: "POST", headers, action };
   const files = Array.isArray(ctx.files) ? ctx.files : [];

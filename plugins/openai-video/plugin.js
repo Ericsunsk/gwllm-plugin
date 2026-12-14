@@ -15,7 +15,7 @@ const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p" }),
+  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true }),
 });
 const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
@@ -183,7 +183,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.8",
+  version: "1.0.9",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -277,6 +277,7 @@ function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
 export function buildSubmitRequest(ctx) {
   const { intent, upstreamModel } = normalizeRequest(ctx);
   const body = Object.assign({}, intent.requestBody, { model: upstreamModel });
+  if (VIDEO_MODELS[intent.model].omitUpstreamSize) delete body.size;
   const headers = { Authorization: "Bearer " + ctx.apiKey, Accept: "application/json" };
   const request = { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, action: intent.action };
   if (ctx.files?.length) {
