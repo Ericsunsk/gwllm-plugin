@@ -36,7 +36,7 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.8");
+  assert.equal(plugin.meta.version, "2.0.9");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -55,8 +55,10 @@ test("model profiles normalize Seedance variants and enforce fixed duration and 
   assert.throws(() => surfaces.video({ prompt: "p", size: "1080p", quality: "720p" }, "veo-3.1"), /resolution must match quality/);
 });
 
-test("Wan and HappyWan models use resolution-only billing across native and host protocols", () => {
-  for (const model of ["wan-3.0", "happywan", "happywan-prime"]) {
+test("Wan, HappyWan and Muse Video use resolution-only billing across native and host protocols", () => {
+  for (const model of ["wan-3.0", "happywan", "happywan-prime", "muse-video"]) {
+    const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes(model));
+    assert.deepEqual(Object.keys(profile.schema), ["resolution"], model);
     for (const decode of Object.values(surfaces)) {
       const intent = decode({ prompt: "p", size: "2160x3840", seconds: 10 }, model.toUpperCase());
       assert.equal(intent.model, model);

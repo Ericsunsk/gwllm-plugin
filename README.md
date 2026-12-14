@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 选择版本并安装、激活，再在渠道中绑定 `video-generation` 或 `openai-video`，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
 
-两个自定义插件共用九个公开模型 ID，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan` 和 `happywan-prime`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
+两个自定义插件共用十个公开模型 ID，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime` 和 `muse-video`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
 `video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
 
@@ -45,6 +45,8 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.8` 和 `video-generation@2.0.9` 新增 Muse Video（`muse-video`），默认分辨率为 `720p`。`openai-video` 按秒数和分辨率计费，默认 5 秒。`video-generation` 只按分辨率计费，时长由上游决定。启用时请按渠道实际支持的档位配置模型映射和价格。
 
 `openai-video@1.0.7` 在上游回报 0 秒时保留提交时预留的秒数。有效的分辨率仍会参与结算。
 

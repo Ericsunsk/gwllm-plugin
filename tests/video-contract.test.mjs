@@ -7,7 +7,18 @@ import { responsesContent } from "../shared/video-input.mjs";
 import { videoRequests } from "./helpers/video-requests.mjs";
 
 const keys = await videoPluginKeys();
-const models = ["minimax-h3", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "veo-3.1", "wan-3.0", "happywan", "happywan-prime"];
+const models = [
+  "minimax-h3",
+  "seedance-2.0",
+  "seedance-2.0-fast",
+  "seedance-2.0-mini",
+  "seedance-2.5",
+  "veo-3.1",
+  "wan-3.0",
+  "happywan",
+  "happywan-prime",
+  "muse-video",
+];
 const dimensions = {
   "480p": "854x480",
   "720p": "1280x720",

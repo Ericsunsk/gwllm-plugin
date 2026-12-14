@@ -6,7 +6,7 @@ const image = "https://cdn.example/reference.png";
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.7");
+  assert.equal(plugin.meta.version, "1.0.8");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -31,8 +31,8 @@ test("OpenAI Video uses the requested seconds for every resolution", () => {
   assert.throws(() => surfaces.video({ prompt: "p" }, "unknown"), /Unsupported.*model/);
 });
 
-test("HappyWan and HappyWan Prime accept the Wan channel duration range across all request formats", () => {
-  for (const model of ["happywan", "happywan-prime"]) {
+test("HappyWan and Muse Video accept the OpenAI Video duration range across all request formats", () => {
+  for (const model of ["happywan", "happywan-prime", "muse-video"]) {
     for (const decode of Object.values(surfaces)) {
       assert.deepEqual(decode({ prompt: "p" }, model).requestBody, { model, prompt: "p", seconds: 5, size: "1280x720" });
       for (const seconds of [1, 3600]) {

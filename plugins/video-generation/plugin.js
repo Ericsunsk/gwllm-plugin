@@ -14,6 +14,7 @@ const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
+  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p" }),
 });
 const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
@@ -167,6 +168,7 @@ const PREVIEW_MODELS = [
   "wan-3.0",
   "happywan",
   "happywan-prime",
+  "muse-video",
 ];
 
 // END shared video definitions
@@ -222,7 +224,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.8",
+  version: "2.0.9",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
