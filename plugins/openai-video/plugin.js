@@ -124,29 +124,127 @@ function firstVideoHttpURL(...values) {
   return "";
 }
 
-function resolveVideoRedirect(data) {
+function videoDownloadSource(data) {
   const { nested, metadata, topLevel } = responseVideoURLs(data);
-  const url = firstVideoHttpURL(data?.download_url, metadata, ...nested, ...topLevel);
-  if (!url) return "";
+  return firstVideoHttpURL(data?.download_url, metadata, ...nested, ...topLevel);
+}
+
+function videoRedirectTarget(source, location) {
+  const url = firstVideoHttpURL(location);
+  if (!url || url === source || (/^https:/i.test(source) && /^http:/i.test(url))) return "";
+  return url;
+}
+
+function videoCacheDirectives(value) {
+  const directives = new Map();
+  if (value === undefined) return directives;
+  if (typeof value !== "string") return null;
+  const control = value.trim();
+  // Read quoted values as a unit so commas inside extensions cannot introduce directives.
+  const directive = /[ \t]*(?:,|([!#$%&'*+.^_`|~\da-z-]+)(?:[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^,\s"]*))?[ \t]*(?:,|$))/iy;
+  while (directive.lastIndex < control.length) {
+    const match = directive.exec(control);
+    if (!match) return null;
+    if (!match[1]) continue;
+    const name = match[1].toLowerCase();
+    directives.set(name, directives.has(name) ? "" : (match[2] ?? ""));
+  }
+  return directives;
+}
+
+function videoCacheDeltaMilliseconds(value) {
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return NaN;
+  const milliseconds = Number(value) * 1000;
+  return Number.isSafeInteger(milliseconds) ? milliseconds : NaN;
+}
+
+function videoCacheDate(value) {
+  if (typeof value !== "string") return NaN;
+  const date = value.trim();
+  const timestamp = Date.parse(date);
+  return new Date(timestamp).toUTCString() === date ? timestamp : NaN;
+}
+
+function videoRedirectExpiresAt(headers, requestedAt, receivedAt) {
+  const cacheHeaders = new Map();
+  for (const [key, value] of Object.entries(headers)) cacheHeaders.set(key.toLowerCase(), value);
+  if (/(?:^|,)\s*no-cache\s*(?:[=,]|$)/i.test(cacheHeaders.get("pragma"))) return null;
+  const directives = videoCacheDirectives(cacheHeaders.get("cache-control"));
+  if (!directives || directives.has("no-store") || directives.has("no-cache") || directives.has("private")) return null;
+
+  const dateHeader = cacheHeaders.get("date");
+  const date = dateHeader === undefined ? receivedAt : videoCacheDate(dateHeader);
+  const ageHeader = cacheHeaders.get("age");
+  const age = ageHeader === undefined ? 0 : videoCacheDeltaMilliseconds(ageHeader) + Math.max(0, receivedAt - requestedAt);
+  if (!Number.isFinite(date) || !Number.isFinite(age)) return null;
+  const responseAge = Math.max(0, receivedAt - date, age);
+
+  const maxAge = directives.get("s-maxage") ?? directives.get("max-age");
+  const expiresHeader = cacheHeaders.get("expires");
+  let lifetime = 30 * 60 * 1000;
+  let deadline = Infinity;
+  if (maxAge !== undefined) {
+    lifetime = videoCacheDeltaMilliseconds(maxAge.replace(/^"(\d+)"$/, "$1"));
+  } else if (expiresHeader !== undefined) {
+    deadline = videoCacheDate(expiresHeader);
+    lifetime = deadline - date;
+  } else if (directives.has("must-revalidate") || directives.has("proxy-revalidate")) {
+    return null;
+  }
+  const expiresAt = Math.min(deadline, receivedAt + (lifetime - responseAge));
+  return Number.isSafeInteger(expiresAt) && expiresAt > receivedAt ? expiresAt : null;
+}
+
+function resolveVideoRedirect(source) {
   let response;
   try {
     // The host returns redirects as-is. A ranged GET also works on GET-only download routes.
-    response = globalThis.utils.fetch({ url, method: "GET", headers: { Range: "bytes=0-0" } });
+    response = globalThis.utils.fetch({ url: source, method: "GET", headers: { Range: "bytes=0-0" } });
   } catch {
-    return "";
+    return null;
   }
-  if (![301, 302, 303, 307, 308].includes(response?.status)) return "";
-  const direct = firstVideoHttpURL(response.headers?.Location ?? response.headers?.location);
-  if (direct === url || (/^https:/i.test(url) && /^http:/i.test(direct))) return "";
-  return direct;
+  if (![301, 302, 303, 307, 308].includes(response?.status)) return null;
+  const headers = response.headers ?? {};
+  let location = headers.Location;
+  if (location === undefined) {
+    const key = Object.keys(headers).find((name) => name.toLowerCase() === "location");
+    if (key !== undefined) location = headers[key];
+  }
+  const url = videoRedirectTarget(source, location);
+  return url ? { url, headers } : null;
+}
+
+function savedVideoRedirect(state, source) {
+  const saved = state?.videoDownload;
+  if (!saved || saved.source !== source || !Number.isFinite(saved.expiresAt) || saved.expiresAt <= Date.now()) return "";
+  const url = videoRedirectTarget(source, saved.url);
+  return url.includes("?") ? "" : url;
+}
+
+function withVideoDownloadState(state, data, result) {
+  if (result.status !== "SUCCESS") return result;
+  const source = videoDownloadSource(data);
+  if (!source || savedVideoRedirect(state, source)) return result;
+  const requestedAt = Date.now();
+  const redirect = resolveVideoRedirect(source);
+  if (!redirect || redirect.url.includes("?")) return result;
+  const expiresAt = videoRedirectExpiresAt(redirect.headers, requestedAt, Date.now());
+  if (expiresAt === null) return result;
+  return {
+    ...result,
+    state: { ...state, videoDownload: { source, url: redirect.url, expiresAt } },
+  };
 }
 
 function videoContentRequest(ctx) {
   if (ctx?.artifactKey !== "video") throw new Error("artifact_not_found");
   const method = ctx.clientRequest?.method;
   if (method !== "GET" && method !== "HEAD") throw new Error("Unsupported content method");
-  const url = resolveVideoRedirect(ctx.data);
-  if (url) return { url, method, credentialless: true };
+  const source = videoDownloadSource(ctx.data);
+  if (source) {
+    const url = savedVideoRedirect(ctx.state, source) || resolveVideoRedirect(source)?.url;
+    if (url) return { url, method, credentialless: true };
+  }
   if (typeof ctx.baseUrl !== "string" || !ctx.baseUrl.trim()) throw new Error("Video content requires baseUrl");
   if (typeof ctx.upstreamTaskId !== "string" || !ctx.upstreamTaskId.trim()) throw new Error("Video content requires upstreamTaskId");
   return {
@@ -224,7 +322,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.10",
+  version: "1.0.11",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -338,11 +436,11 @@ export function extractUsage(ctx) {
   return { seconds: intent.requestBody.seconds, resolution: intent.modelVariant };
 }
 
-export function parseSubmitResponse(ctx, response) {
+export function parseSubmitResponse(_ctx, response) {
   const body = plainObject(response.body);
   const id = body && text(body.id);
   if (!id) throw new Error("Video provider did not return a video id");
-  const parsed = parseTaskResult(ctx, body);
+  const parsed = videoTaskResult(body);
   const result = { taskId: id, taskData: body };
   if (parsed.status === "SUCCESS" || parsed.status === "FAILURE") result.immediate = parsed;
   return result;
@@ -356,7 +454,11 @@ export function buildQueryRequest(ctx) {
   };
 }
 
-export function parseTaskResult(_ctx, body) {
+export function parseTaskResult(ctx, body) {
+  return withVideoDownloadState(ctx?.state, body, videoTaskResult(body));
+}
+
+function videoTaskResult(body) {
   const statuses = {
     queued: "QUEUED",
     pending: "QUEUED",

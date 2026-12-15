@@ -48,6 +48,8 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
+`openai-video@1.0.11` 和 `video-generation@2.0.12` 在轮询确认任务完成时尝试匿名解析视频下载重定向。允许复用且不带查询参数的直链保存在私有任务状态中，供 GET 和 HEAD 下载复用。声明有效期时，按 `s-maxage`、`max-age`、`Expires` 的顺序取有效期，并结合 `Age` 和 `Date` 计算剩余时间。普通重定向没有声明有效期时默认复用 30 分钟。缺少可复用状态或直链已过期时，在下载时按需解析。解析失败时沿用鉴权下载路径。
+
 `openai-video@1.0.10` 和 `video-generation@2.0.11` 修复视频下载跨域跳转导致的预览失败。每次下载时，插件从已保存的任务数据中按 `download_url`、`metadata.url` 和其他视频地址别名的顺序选择有效地址，发送一次无凭据的 GET（`Range: bytes=0-0`）读取本次重定向。网关以客户端的 GET 或 HEAD 方法无凭据直连有效地址。解析失败时，插件回退到带鉴权的 `/v1/videos/:id/content`。
 
 `openai-video@1.0.9` 和 `video-generation@2.0.10` 修复了 Muse Video 提交时上游返回 `size is invalid` 的问题。两个插件对 `muse-video` 的上游 JSON 和 multipart 请求均省略 `size`，包括客户端显式指定尺寸的情况。

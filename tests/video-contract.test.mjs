@@ -77,6 +77,12 @@ for (const key of keys) {
   const surfaces = videoRequests(plugin);
   const upstream = { baseUrl: "https://upstream.example", upstreamModel: "Vendor/Mapped-ID", apiKey: "test-key" };
   const downloadURL = "https://upstream.example/download";
+  const completed = {
+    id: "123",
+    status: "completed",
+    download_url: downloadURL,
+    output: { url: "https://upstream.example/output/123" },
+  };
   const content = { ...upstream, artifactKey: "video", upstreamTaskId: "task/id?variant=original", clientRequest: { method: "GET" } };
   const fallback = {
     url: "https://upstream.example/v1/videos/task%2Fid%3Fvariant%3Doriginal/content",
@@ -211,26 +217,138 @@ for (const key of keys) {
     }
   });
 
-  test(`${key} does not probe or save a direct download URL during polling or submission`, (t) => {
-    const fetch = mockHostFetch(t);
-    const body = {
-      id: "123",
-      status: "completed",
-      download_url: downloadURL,
-      metadata: { url: "https://upstream.example/metadata/123" },
-      output: { url: "https://upstream.example/output/123" },
-    };
-    for (const status of ["completed", "failed"]) {
-      const result = plugin.parseTaskResult(upstream, { ...body, status });
-      assert.equal(result.state, undefined);
-      assert.equal(result.url, isOpenAI ? undefined : body.output.url);
+  test(`${key} saves a stable redirect privately on successful polling and reuses it for GET and HEAD`, (t) => {
+    const direct = "https://cdn.example/clip.mp4";
+    const fetch = mockHostFetch(t, () => ({ status: 302, headers: { "Location": direct, "Cache-Control": "public" } }));
+    const original = { ...completed, download_url: `  ${downloadURL}  ` };
+    const data = structuredClone(original);
+    const priorState = { counter: 2 };
+    const { state, ...result } = plugin.parseTaskResult({ ...upstream, state: priorState }, data);
+    assert.equal(result.status, "SUCCESS");
+    assert.equal(result.url, isOpenAI ? undefined : original.output.url);
+    assert.deepEqual(data, original);
+    assert.equal(state.counter, 2);
+    assert.deepEqual(priorState, { counter: 2 });
+    const rendered = plugin.protocols.openai_video.render({}, { task_id: "public-id", status: result.status, data });
+    assert.equal(JSON.stringify([result, rendered]).includes(direct), false);
+    assert.equal(fetch.callCount(), 1);
+    assert.deepEqual(fetch.calls[0].arguments, [{ url: downloadURL, method: "GET", headers: { Range: "bytes=0-0" } }]);
+
+    fetch.resetCalls();
+    const savedState = JSON.parse(JSON.stringify(state));
+    for (const method of ["GET", "HEAD"]) {
+      const ctx = { ...content, data, state: savedState, clientRequest: { method } };
+      assert.deepEqual(plugin.buildContentRequest(ctx), { url: direct, method, credentialless: true });
     }
-    const submitted = plugin.parseSubmitResponse(upstream, { body: structuredClone(body) });
-    assert.deepEqual(submitted.taskData, body);
+    assert.equal(plugin.parseTaskResult({ ...upstream, state: savedState }, data).state, undefined);
+    assert.deepEqual(fetch.calls, []);
+  });
+
+  test(`${key} skips download probes during submission, unfinished polling and completion without a source`, (t) => {
+    const fetch = mockHostFetch(t);
+    for (const status of ["queued", "in_progress", "failed"]) {
+      const result = plugin.parseTaskResult(upstream, { ...completed, status });
+      assert.equal(result.state, undefined, status);
+      assert.equal(result.url, isOpenAI ? undefined : completed.output.url, status);
+    }
+    const withoutSource = { id: completed.id, status: completed.status };
+    assert.equal(plugin.parseTaskResult(upstream, withoutSource).state, undefined);
+    const submitted = plugin.parseSubmitResponse(upstream, { body: structuredClone(completed) });
+    assert.deepEqual(submitted.taskData, completed);
     assert.equal(submitted.state, undefined);
     assert.equal(submitted.immediate?.state, undefined);
     assert.equal(submitted.immediate?.url, undefined);
-    assert.equal(fetch.callCount(), 0);
+    assert.deepEqual(fetch.calls, []);
+  });
+
+  test(`${key} reuses private redirects for the original source for 30 minutes`, (t) => {
+    const direct = "https://cdn.example/clip.mp4";
+    const refreshed = "https://cdn.example/refreshed.mp4";
+    const changedSource = "https://upstream.example/changed";
+    const changedDirect = "https://cdn.example/changed.mp4";
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const fetch = mockHostFetch(t, ({ url }) => ({ status: 302, headers: { Location: url === changedSource ? changedDirect : refreshed } }));
+    fetch.mockImplementationOnce(() => ({ status: 301, headers: { Location: direct } }));
+    const { state } = plugin.parseTaskResult(upstream, completed);
+    const upstreamData = { ...completed, ...state };
+    assert.equal(plugin.buildContentRequest({ ...content, data: upstreamData }).url, refreshed, "ignore a state lookalike in upstream data");
+    const changed = { ...content, data: { ...completed, download_url: changedSource }, state };
+    assert.equal(plugin.buildContentRequest(changed).url, changedDirect);
+
+    const saved = { ...content, data: completed, state };
+    now += 30 * 60 * 1000 - 1;
+    assert.equal(plugin.buildContentRequest(saved).url, direct);
+    now += 1;
+    assert.equal(plugin.buildContentRequest(saved).url, refreshed);
+  });
+
+  test(`${key} reuses redirects for their remaining HTTP freshness lifetime`, (t) => {
+    const direct = "https://cdn.example/clip.mp4";
+    const refreshed = "https://cdn.example/refreshed.mp4";
+    const receivedAt = Date.UTC(2026, 11, 15, 12);
+    const httpDate = (seconds) => new Date(receivedAt + seconds * 1000).toUTCString();
+    let now = receivedAt;
+    t.mock.method(Date, "now", () => now);
+    const fetch = mockHostFetch(t, () => ({ status: 302, headers: { Location: refreshed } }));
+    const cases = [
+      [{ "cache-control": String.raw`public, example-extension="note\", no-store, max-age=0", MAX-AGE="60"`, "aGe": "10", "Date": httpDate(-5) }, 48, 2],
+      [{ "Cache-Control": "s-maxage=60, max-age=0, must-revalidate", "Expires": "0", "Age": "5", "Date": httpDate(-20) }, 40],
+      [{ "Cache-Control": "max-age=86401, proxy-revalidate", "Expires": "0" }, 86401],
+      [{ Expires: httpDate(30), Date: httpDate(-20), Age: "25" }, 25],
+      [{ Expires: httpDate(45) }, 45],
+    ];
+    for (const [headers, remainingSeconds, probeSeconds = 0] of cases) {
+      const reason = JSON.stringify(headers);
+      now = receivedAt - probeSeconds * 1000;
+      fetch.resetCalls();
+      fetch.mockImplementationOnce(() => {
+        now = receivedAt;
+        return { status: 302, headers: { Location: direct, ...headers } };
+      });
+      const { status, state } = plugin.parseTaskResult(upstream, completed);
+      assert.equal(status, "SUCCESS", reason);
+      assert.equal(fetch.callCount(), 1, reason);
+
+      const saved = { ...content, data: completed, state };
+      now += remainingSeconds * 1000 - 1;
+      for (const method of ["GET", "HEAD"]) {
+        const ctx = { ...saved, clientRequest: { method } };
+        assert.deepEqual(plugin.buildContentRequest(ctx), { url: direct, method, credentialless: true }, reason);
+      }
+      assert.equal(fetch.callCount(), 1, reason);
+      now += 1;
+      assert.deepEqual(plugin.buildContentRequest(saved), { url: refreshed, method: "GET", credentialless: true }, reason);
+      assert.equal(fetch.callCount(), 2, reason);
+    }
+  });
+
+  test(`${key} uses non-reusable redirects for the current download only`, (t) => {
+    const direct = "https://cdn.example/clip.mp4";
+    const fetch = mockHostFetch(t);
+    const redirectHeaders = [
+      { Location: `${direct}?` },
+      { "Location": `${direct}?signature=current`, "Cache-Control": "max-age=60" },
+      ...["public, NO-STORE", "no-cache", "private"].map((value) => ({ "Cache-Control": `${value}, max-age=60` })),
+      ...["must-revalidate", "proxy-revalidate", "s-maxage=0, max-age=60", "max-age=-1", "max-age=30, MAX-AGE=30"].map((value) => ({
+        "Cache-Control": value,
+      })),
+      { "Pragma": "no-cache", "Cache-Control": "max-age=60" },
+      { "Cache-Control": "max-age=60", "Age": "60" },
+      { "Cache-Control": "max-age=60", "Age": "1.5" },
+      { "Cache-Control": "max-age=60", "Date": "invalid" },
+      { Expires: "0" },
+      { Expires: "Thu, 01 Jan 1970 00:00:00 GMT" },
+    ];
+    for (const headers of redirectHeaders) {
+      const location = headers.Location ?? direct;
+      fetch.mockImplementation(() => ({ status: 302, headers: { Location: location, ...headers } }));
+      const { status, state } = plugin.parseTaskResult(upstream, completed);
+      const reason = JSON.stringify(headers);
+      assert.equal(status, "SUCCESS", reason);
+      assert.equal(state, undefined, reason);
+      assert.deepEqual(plugin.buildContentRequest({ ...content, data: completed, state }), { url: location, method: "GET", credentialless: true }, reason);
+    }
   });
 
   test(`${key} refreshes the signed download URL with one credentialless probe per GET or HEAD`, (t) => {
@@ -244,7 +362,7 @@ for (const key of keys) {
       ["GET", "third%3Dtoken"],
     ]) {
       const direct = `https://cdn.example/files/clip%201.mp4?part=1&signature=${signature}`;
-      fetch.mockImplementationOnce(() => ({ status: 302, headers: { Location: direct } }));
+      fetch.mockImplementationOnce(() => ({ status: 302, headers: { lOcAtIoN: direct } }));
       const ctx = { ...content, data, clientRequest: { method, headers } };
       assert.deepEqual(plugin.buildContentRequest(ctx), { url: direct, method, credentialless: true });
       assert.equal(fetch.callCount(), 1);
@@ -273,14 +391,14 @@ for (const key of keys) {
     }
   });
 
-  test(`${key} keeps the original download path when probing fails or returns no usable redirect`, (t) => {
+  test(`${key} completes polling and keeps the original download path when probing fails or returns no usable redirect`, (t) => {
     const fetch = mockHostFetch(t, () => {
       throw new Error("upstream unavailable");
     });
     for (const data of [undefined, { download_url: [downloadURL] }, { metadata: { url: "file:///clip.mp4" } }]) {
       assert.deepEqual(plugin.buildContentRequest({ ...content, data }), fallback);
     }
-    assert.equal(fetch.callCount(), 0);
+    assert.deepEqual(fetch.calls, []);
     const invalidLocations = [
       downloadURL,
       "",
@@ -298,12 +416,15 @@ for (const key of keys) {
       { status: 302, headers: {} },
       ...invalidLocations.map((Location) => ({ status: 302, headers: { Location } })),
     ];
-    const ctx = { ...content, data: { metadata: { url: downloadURL } } };
+    const ctx = { ...content, data: completed };
     for (const response of responses) {
-      if (response) fetch.mockImplementationOnce(() => response);
-      assert.deepEqual(plugin.buildContentRequest(ctx), fallback);
+      if (response) fetch.mockImplementation(() => response);
+      const reason = response ? JSON.stringify(response) : "network error";
+      const { status, state } = plugin.parseTaskResult(upstream, completed);
+      assert.equal(status, "SUCCESS", reason);
+      assert.equal(state, undefined, reason);
+      assert.deepEqual(plugin.buildContentRequest({ ...ctx, state }), fallback, reason);
     }
-    assert.equal(fetch.callCount(), responses.length);
   });
 
   test(`${meta.key} deduplicates Responses progress and renders the same signed video in streaming and final output`, () => {
