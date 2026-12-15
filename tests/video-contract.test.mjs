@@ -7,6 +7,16 @@ import { responsesContent } from "../shared/video-input.mjs";
 import { videoRequests } from "./helpers/video-requests.mjs";
 
 const keys = await videoPluginKeys();
+
+function mockHostFetch(t, implementation) {
+  const fetch = t.mock.fn(implementation);
+  globalThis.utils = { fetch };
+  t.after(() => {
+    delete globalThis.utils;
+  });
+  return fetch.mock;
+}
+
 const models = [
   "minimax-h3",
   "seedance-2.0",
@@ -66,6 +76,13 @@ for (const key of keys) {
   const isOpenAI = key === "openai-video";
   const surfaces = videoRequests(plugin);
   const upstream = { baseUrl: "https://upstream.example", upstreamModel: "Vendor/Mapped-ID", apiKey: "test-key" };
+  const downloadURL = "https://upstream.example/download";
+  const content = { ...upstream, artifactKey: "video", upstreamTaskId: "task/id?variant=original", clientRequest: { method: "GET" } };
+  const fallback = {
+    url: "https://upstream.example/v1/videos/task%2Fid%3Fvariant%3Doriginal/content",
+    method: "GET",
+    headers: { Authorization: "Bearer test-key" },
+  };
 
   function assertUpstreamSize(body, model, resolution, pixels = dimensions[resolution]) {
     if (model === "muse-video") assert.equal(Object.hasOwn(body, "size"), false, model);
@@ -169,37 +186,124 @@ for (const key of keys) {
     }
   });
 
-  test(`${meta.key} rejects incomplete video download requests`, () => {
-    const ctx = { ...upstream, artifactKey: "video", upstreamTaskId: "id", clientRequest: { method: "GET" } };
+  test(`${key} rejects malformed video download requests`, (t) => {
+    const fetch = mockHostFetch(t);
+    const ctx = { ...content, data: { download_url: downloadURL } };
+    assert.throws(() => plugin.buildContentRequest({ ...ctx, artifactKey: "missing", clientRequest: undefined }), /artifact_not_found/);
     for (const clientRequest of [undefined, {}, { method: "POST" }]) {
       assert.throws(() => plugin.buildContentRequest({ ...ctx, clientRequest }), /Unsupported content method/);
     }
+    assert.equal(fetch.callCount(), 0);
     for (const value of [undefined, "   ", { toString: null }]) {
-      assert.throws(() => plugin.buildContentRequest({ ...ctx, baseUrl: value }), /baseUrl/);
-      assert.throws(() => plugin.buildContentRequest({ ...ctx, upstreamTaskId: value }), /upstreamTaskId/);
+      assert.throws(() => plugin.buildContentRequest({ ...content, baseUrl: value }), /baseUrl/);
+      assert.throws(() => plugin.buildContentRequest({ ...content, upstreamTaskId: value }), /upstreamTaskId/);
     }
   });
 
   test(`${meta.key} exposes successful video artifacts through the host download path`, () => {
     for (const status of ["QUEUED", "IN_PROGRESS", "FAILURE"]) assert.deepEqual(plugin.listArtifacts({ status }), []);
     assert.deepEqual(plugin.listArtifacts({ status: "SUCCESS" }), [{ key: "video", type: "video", mimeType: "video/mp4" }]);
-    assert.throws(() => plugin.buildContentRequest({ artifactKey: "missing" }), /artifact_not_found/);
     for (const kind of [undefined, "vendor", "new_api"]) {
       for (const method of ["GET", "HEAD"]) {
-        const ctx = {
-          ...upstream,
-          upstream: kind ? { kind } : undefined,
-          artifactKey: "video",
-          upstreamTaskId: "task/id?variant=original",
-          clientRequest: { method },
-        };
-        assert.deepEqual(plugin.buildContentRequest(ctx), {
-          url: "https://upstream.example/v1/videos/task%2Fid%3Fvariant%3Doriginal/content",
-          method,
-          headers: { Authorization: "Bearer test-key" },
-        });
+        const ctx = { ...content, upstream: kind ? { kind } : undefined, clientRequest: { method } };
+        assert.deepEqual(plugin.buildContentRequest(ctx), { ...fallback, method });
       }
     }
+  });
+
+  test(`${key} does not probe or save a direct download URL during polling or submission`, (t) => {
+    const fetch = mockHostFetch(t);
+    const body = {
+      id: "123",
+      status: "completed",
+      download_url: downloadURL,
+      metadata: { url: "https://upstream.example/metadata/123" },
+      output: { url: "https://upstream.example/output/123" },
+    };
+    for (const status of ["completed", "failed"]) {
+      const result = plugin.parseTaskResult(upstream, { ...body, status });
+      assert.equal(result.state, undefined);
+      assert.equal(result.url, isOpenAI ? undefined : body.output.url);
+    }
+    const submitted = plugin.parseSubmitResponse(upstream, { body: structuredClone(body) });
+    assert.deepEqual(submitted.taskData, body);
+    assert.equal(submitted.state, undefined);
+    assert.equal(submitted.immediate?.state, undefined);
+    assert.equal(submitted.immediate?.url, undefined);
+    assert.equal(fetch.callCount(), 0);
+  });
+
+  test(`${key} refreshes the signed download URL with one credentialless probe per GET or HEAD`, (t) => {
+    const fetch = mockHostFetch(t);
+    const data = { status: "completed", download_url: downloadURL, metadata: { url: "https://upstream.example/alternate" } };
+    const headers = { Authorization: "Bearer client-key", Cookie: "session=client-cookie" };
+    const probe = { url: downloadURL, method: "GET", headers: { Range: "bytes=0-0" } };
+    for (const [method, signature] of [
+      ["GET", "first%2Btoken"],
+      ["HEAD", "second%2Ftoken"],
+      ["GET", "third%3Dtoken"],
+    ]) {
+      const direct = `https://cdn.example/files/clip%201.mp4?part=1&signature=${signature}`;
+      fetch.mockImplementationOnce(() => ({ status: 302, headers: { Location: direct } }));
+      const ctx = { ...content, data, clientRequest: { method, headers } };
+      assert.deepEqual(plugin.buildContentRequest(ctx), { url: direct, method, credentialless: true });
+      assert.equal(fetch.callCount(), 1);
+      assert.deepEqual(fetch.calls[0].arguments, [probe]);
+      fetch.resetCalls();
+    }
+    assert.equal(data.download_url, downloadURL);
+  });
+
+  test(`${key} recognizes video URL aliases and standard download redirects`, (t) => {
+    const direct = "https://cdn.example/clip.mp4";
+    const fetch = mockHostFetch(t);
+    const cases = [
+      [301, { download_url: "data:video/mp4;base64,AA==", metadata: { url: downloadURL }, output: { url: direct } }],
+      [302, { metadata: { url: "file:///clip.mp4" }, output: { download_url: downloadURL } }],
+      [303, { result: { video_url: downloadURL } }],
+      [307, { video: { url: downloadURL } }],
+      [308, { video_url: downloadURL }],
+    ];
+    for (const [status, data] of cases) {
+      fetch.mockImplementationOnce(() => ({ status, headers: { location: direct } }));
+      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), { url: direct, method: "GET", credentialless: true });
+      assert.equal(fetch.callCount(), 1);
+      assert.equal(fetch.calls[0].arguments[0].url, downloadURL);
+      fetch.resetCalls();
+    }
+  });
+
+  test(`${key} keeps the original download path when probing fails or returns no usable redirect`, (t) => {
+    const fetch = mockHostFetch(t, () => {
+      throw new Error("upstream unavailable");
+    });
+    for (const data of [undefined, { download_url: [downloadURL] }, { metadata: { url: "file:///clip.mp4" } }]) {
+      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), fallback);
+    }
+    assert.equal(fetch.callCount(), 0);
+    const invalidLocations = [
+      downloadURL,
+      "",
+      "invalid",
+      "file:///clip.mp4",
+      "https://user@cdn.example/video",
+      "http://cdn.example/video",
+      "https://cdn.example/%zz",
+      "https://cdn.example:99999/clip.mp4",
+    ];
+    const responses = [
+      undefined,
+      { status: 200, headers: { Location: "https://cdn.example/clip.mp4" } },
+      { status: 403 },
+      { status: 302, headers: {} },
+      ...invalidLocations.map((Location) => ({ status: 302, headers: { Location } })),
+    ];
+    const ctx = { ...content, data: { metadata: { url: downloadURL } } };
+    for (const response of responses) {
+      if (response) fetch.mockImplementationOnce(() => response);
+      assert.deepEqual(plugin.buildContentRequest(ctx), fallback);
+    }
+    assert.equal(fetch.callCount(), responses.length);
   });
 
   test(`${meta.key} deduplicates Responses progress and renders the same signed video in streaming and final output`, () => {

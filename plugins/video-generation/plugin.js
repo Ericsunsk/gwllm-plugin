@@ -101,10 +101,51 @@ function videoArtifacts(task) {
   return task.status === "SUCCESS" ? [{ key: "video", type: "video", mimeType: "video/mp4" }] : [];
 }
 
+function responseVideoURLs(body) {
+  const output = body?.output || body?.result || body?.video;
+  return {
+    nested: [output?.url, output?.video_url, output?.download_url],
+    metadata: body?.metadata?.url,
+    topLevel: [body?.video_url, body?.output_url, body?.url],
+  };
+}
+
+function firstVideoHttpURL(...values) {
+  // MoeJS has no URL constructor. Accept absolute media URLs without userinfo or fragments.
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const url = value.trim();
+    if (url.length > 64 * 1024 || /%(?![a-f0-9]{2})/i.test(url)) continue;
+    const match = /^https?:\/\/[a-z0-9][a-z0-9.-]*(?::(\d{1,5}))?(?:[/?][^\s\\#]*)?$/i.exec(url);
+    if (!match || (match[1] && Number(match[1]) > 65535)) continue;
+    return url;
+  }
+  return "";
+}
+
+function resolveVideoRedirect(data) {
+  const { nested, metadata, topLevel } = responseVideoURLs(data);
+  const url = firstVideoHttpURL(data?.download_url, metadata, ...nested, ...topLevel);
+  if (!url) return "";
+  let response;
+  try {
+    // The host returns redirects as-is. A ranged GET also works on GET-only download routes.
+    response = globalThis.utils.fetch({ url, method: "GET", headers: { Range: "bytes=0-0" } });
+  } catch {
+    return "";
+  }
+  if (![301, 302, 303, 307, 308].includes(response?.status)) return "";
+  const direct = firstVideoHttpURL(response.headers?.Location ?? response.headers?.location);
+  if (direct === url || (/^https:/i.test(url) && /^http:/i.test(direct))) return "";
+  return direct;
+}
+
 function videoContentRequest(ctx) {
   if (ctx?.artifactKey !== "video") throw new Error("artifact_not_found");
   const method = ctx.clientRequest?.method;
   if (method !== "GET" && method !== "HEAD") throw new Error("Unsupported content method");
+  const url = resolveVideoRedirect(ctx.data);
+  if (url) return { url, method, credentialless: true };
   if (typeof ctx.baseUrl !== "string" || !ctx.baseUrl.trim()) throw new Error("Video content requires baseUrl");
   if (typeof ctx.upstreamTaskId !== "string" || !ctx.upstreamTaskId.trim()) throw new Error("Video content requires upstreamTaskId");
   return {
@@ -224,7 +265,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.10",
+  version: "2.0.11",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -346,16 +387,6 @@ function responseStatus(body) {
   return "UNKNOWN";
 }
 
-function responseVideoURL(body) {
-  const output = plainObject(body && (body.output || body.result || body.video));
-  const metadata = plainObject(body && body.metadata);
-  return trimmed(
-    (output && (output.url || output.video_url || output.download_url)) ||
-      (metadata && metadata.url) ||
-      (body && (body.video_url || body.output_url || body.url))
-  );
-}
-
 function completedSeconds(sources, limits) {
   for (const source of sources) {
     for (const value of [source.duration, source.seconds, source.output_seconds]) {
@@ -449,7 +480,8 @@ export function parseTaskResult(_ctx, body) {
     result.reason = trimmed(body && body.error && body.error.message) || trimmed(body && (body.message || body.error_message)) || "video generation failed";
   const progress = Number(body && body.progress);
   if (Number.isFinite(progress) && progress >= 0 && progress < 100) result.progress = progress + "%";
-  const url = responseVideoURL(body);
+  const { nested, metadata, topLevel } = responseVideoURLs(body);
+  const url = trimmed([...nested, metadata, ...topLevel].find(Boolean));
   if (url) result.url = url;
   return result;
 }
