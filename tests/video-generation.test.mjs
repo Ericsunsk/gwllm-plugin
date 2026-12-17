@@ -35,9 +35,10 @@ for (const [name, decode] of Object.entries(surfaces)) {
   });
 }
 
-test("channel pixels preserve explicit orientation and keep the same mapped model and usage", () => {
+test("channel defaults and model overrides preserve explicit orientation, mapped model and usage", () => {
   const config = {
-    models: { [base.model]: { sizeMode: "pixels", durationField: "duration", imageField: "reference_images[]", minSeconds: 9, maxSeconds: 12 } },
+    defaults: { sizeMode: "resolution", sizeField: "resolution", durationField: "duration", imageField: "reference_images[]", imageFormat: "scalar" },
+    models: { [base.model]: { sizeMode: "pixels", minSeconds: 9, maxSeconds: 12 } },
   };
   const input = { prompt: "p", resolution: "1080p", image, seconds: 10 };
   for (const [surface, dimensions, expected] of [
@@ -56,56 +57,71 @@ test("channel pixels preserve explicit orientation and keep the same mapped mode
         "model": base.upstreamModel,
         "prompt": "p",
         "duration": 10,
-        "size": expected,
-        "reference_images[]": [image],
+        "resolution": expected,
+        "reference_images[]": image,
       },
       surface
     );
     assert.deepEqual(plugin.extractUsage(ctx), { seconds: 10, resolution: "1080p" }, surface);
   }
+  const { requestBody } = surfaces.video({ ...input, image: [image, "https://cdn.example/second.jpg"] });
+  assert.throws(() => plugin.buildSubmitRequest({ ...base, config, requestBody }), /must contain a single reference/);
 });
 
 test("channel configuration does not add duration semantics to resolution-only models", () => {
   const model = "muse-video";
   const { requestBody } = surfaces.responses({ input: "p", images: [image], size: "720x1280", seconds: 10 }, model);
-  const ctx = { ...base, model, requestBody, config: { models: { [model]: { sizeMode: "resolution" } } } };
+  const ctx = { ...base, model, requestBody, config: { defaults: { sizeMode: "resolution", durationField: "duration", imageFormat: "array" } } };
   assert.deepEqual(plugin.buildSubmitRequest(ctx).body, { model: base.upstreamModel, prompt: "p", size: "720p", images: [image] });
   assert.deepEqual(plugin.extractUsage(ctx), { resolution: "720p" });
   assert.equal(plugin.parseSubmitResponse(ctx, { body: { id: "upstream-task" } }).state?.durationRange, undefined);
+  const invalid = { models: { [model]: { maxSecondsByResolution: { "720p": 10 } } } };
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: invalid }), /maxSecondsByResolution/);
 });
 
-test("configured multipart keeps URLs and file refs when renaming and applies the combined image limit", () => {
+test("configured multipart counts URLs and files together against model and resolution limits", () => {
   const model = base.model;
   const files = [
     { field: "input_reference", ref: "request_file:input_reference", filename: "one.png", mimeType: "image/png" },
     { field: "input_reference", ref: "request_file:input_reference#1", filename: "two.png", mimeType: "image/png" },
   ];
-  const { requestBody } = surfaces.multipart({ prompt: "p", input_reference: image, seconds: 20, size: "768x1280" }, model, files);
-  const submission = { ...base, requestBody, files };
-  const config = { models: { [model]: { sizeMode: "omit", durationField: "duration", imageField: "images[]", maxImages: 3, maxSeconds: 20 } } };
-  const ctx = { ...submission, config };
+  const input = { prompt: "p", input_reference: image, seconds: 20 };
+  const { requestBody } = surfaces.multipart({ ...input, size: "768x1280" }, model, files);
+  const config = {
+    defaults: { sizeMode: "pixels", sizeField: "resolution", durationField: "duration", imageField: "images[]", imageFormat: "scalar" },
+    models: { [model]: { minImages: 2, maxImages: 2, maxReferencesByResolution: { "768p": 3 }, maxSeconds: 20 } },
+  };
+  const ctx = { ...base, requestBody, files, config };
   const request = plugin.buildSubmitRequest(ctx);
   assert.equal(request.bodyType, "multipart");
   assert.deepEqual(request.parts, [
     { name: "model", value: base.upstreamModel },
     { name: "prompt", value: "p" },
     { name: "duration", value: 20 },
+    { name: "resolution", value: "768x1280" },
     { name: "images[]", value: image },
     ...files.map(({ ref, filename, mimeType }) => ({ name: "images[]", fileRef: ref, filename, mimeType })),
   ]);
   assert.deepEqual(plugin.extractUsage(ctx), { seconds: 20, resolution: "768p" });
+  const otherSize = surfaces.multipart({ ...input, size: "1080p" }, model, files);
+  assert.throws(
+    () => plugin.buildSubmitRequest({ ...ctx, requestBody: otherSize.requestBody }),
+    /The reference image limit for minimax-h3 on this channel is 2/
+  );
+  const oneFile = files.slice(0, 1);
+  const withoutURL = surfaces.multipart({ prompt: "p", seconds: 20 }, model, oneFile);
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: withoutURL.requestBody, files: oneFile }), /at least 2 reference images/);
   for (const [options, message] of [
-    [{ maxImages: 2, maxSeconds: 20 }, /The reference image limit for minimax-h3 on this channel is 2/],
     [{ maxSeconds: 9 }, /requires 5–9 seconds/],
     [{ minSeconds: 12 }, /requires 12–15 seconds/],
     [{ imageField: "metadata", maxSeconds: 20 }, /Invalid channel imageField for minimax-h3/],
   ]) {
-    assert.throws(() => plugin.buildSubmitRequest({ ...submission, config: { models: { [model]: options } } }), message);
+    assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: options } } }), message);
   }
 });
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.14");
+  assert.equal(plugin.meta.version, "2.0.15");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -127,9 +143,9 @@ test("model profiles normalize Seedance variants and enforce fixed duration and 
   assert.throws(() => surfaces.video({ prompt: "p", size: "1080p", quality: "720p" }, "veo-3.1"), /resolution must match quality/);
 });
 
-test("H3 and Seedance decode widened durations and settle using the submitted channel limits", () => {
+test("H3 and Seedance settle within the duration range for the submitted resolution", () => {
   for (const [model, seconds, limits, measuredSeconds, outOfRange, defaultError] of [
-    ["minimax-h3", 20, { maxSeconds: 22 }, 22, 23, /duration must be an integer between 5 and 15/],
+    ["minimax-h3", 20, { maxSeconds: 19, maxSecondsByResolution: { "720p": 22, "1080p": 18 } }, 22, 23, /duration must be an integer between 5 and 15/],
     ["seedance-2.5", 3, { minSeconds: 2 }, 4, 6, /duration must be 5/],
   ]) {
     const input = { prompt: "p", input_reference: image, seconds, size: "720p" };
@@ -161,7 +177,8 @@ test("Seedance retains its omitted duration and rejects incompatible channel lim
   const model = "seedance-2.0";
   const { requestBody } = surfaces.video({ prompt: "p" }, model);
   const ctx = { ...base, model, requestBody };
-  const { state } = plugin.parseSubmitResponse(ctx, { body: { id: "upstream-task" } });
+  const response = { body: { id: "upstream-task" } };
+  const { state } = plugin.parseSubmitResponse(ctx, response);
   assert.deepEqual(state?.durationRange, [5, 5]);
   for (const [limits, message] of [
     [{ minSeconds: 6 }, /do not allow any supported duration/],
@@ -174,6 +191,20 @@ test("Seedance retains its omitted duration and rejects incompatible channel lim
   assert.equal(plugin.buildSubmitRequest({ ...ctx, config }).body.seconds, 5);
   assert.deepEqual(plugin.extractUsage({ ...ctx, config }), { seconds: 5, resolution: "720p" });
   assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config, requestBody: { ...requestBody, images: [image] } }), /reference image limit.*0/);
+
+  const settings = { defaultSeconds: 8, maxSecondsByResolution: { "720p": 10 } };
+  const widened = { ...ctx, config: { models: { [model]: settings } } };
+  assert.equal(plugin.buildSubmitRequest(widened).body.seconds, 8);
+  assert.deepEqual(plugin.extractUsage(widened), { seconds: 8, resolution: "720p" });
+  assert.deepEqual(plugin.parseSubmitResponse(widened, response).state?.durationRange, [5, 10]);
+  const otherSize = { ...widened, requestBody: surfaces.video({ prompt: "p", size: "1080p", seconds: 5 }, model).requestBody };
+  assert.equal(plugin.buildSubmitRequest(otherSize).body.seconds, 5);
+  assert.deepEqual(plugin.extractUsage(otherSize), { seconds: 5, resolution: "1080p" });
+  assert.deepEqual(plugin.parseSubmitResponse(otherSize, response).state?.durationRange, [5, 5]);
+  const omitted = surfaces.video({ prompt: "p", size: "1080p" }, model);
+  assert.throws(() => plugin.buildSubmitRequest({ ...widened, requestBody: omitted.requestBody }), /5 seconds/);
+  const explicitMax = { models: { [model]: { ...settings, maxSeconds: 6 } } };
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: explicitMax }), /defaultSeconds/);
 });
 
 test("shared protocols reject populated reference fields that Video Generation cannot forward", () => {
@@ -330,7 +361,7 @@ test("resolution precedence is identical for routing and usage", () => {
   }
 });
 
-test("multipart requires one duration value and treats a single empty string as the default", () => {
+test("multipart requires one value per duration field and empty aliases preserve explicit seconds", () => {
   const decode = (seconds) =>
     plugin.protocols.openai_video.decodeRequest({
       model: base.model,
@@ -338,7 +369,23 @@ test("multipart requires one duration value and treats a single empty string as 
     });
   assert.throws(() => decode([]), /seconds must be provided once/);
   assert.throws(() => decode(["5", "10"]), /seconds must be provided once/);
-  assert.equal(decode([""]).requestBody.seconds, 5);
+  const { requestBody } = decode([""]);
+  assert.equal(Object.hasOwn(requestBody, "seconds"), false);
+  assert.equal(plugin.buildSubmitRequest({ ...base, requestBody }).body.seconds, 5);
+  assert.deepEqual(plugin.extractUsage({ ...base, requestBody }), { seconds: 5, resolution: "768p" });
+  const config = { models: { [base.model]: { defaultSeconds: 8 } } };
+  const input = { prompt: "p", image };
+  for (const [body, seconds] of [
+    [requestBody, 8],
+    [surfaces.video({ ...input, seconds: null }).requestBody, 8],
+    [surfaces.video({ ...input, seconds: 5, duration: null }).requestBody, 5],
+    [surfaces.multipart({ ...input, seconds: 5, duration: "" }).requestBody, 5],
+    [surfaces.video({ ...input, seconds: 5, duration: 10 }).requestBody, 10],
+  ]) {
+    const ctx = { ...base, requestBody: body, config };
+    assert.equal(plugin.buildSubmitRequest(ctx).body.seconds, seconds);
+    assert.deepEqual(plugin.extractUsage(ctx), { seconds, resolution: "768p" });
+  }
   assert.equal(decode(["10"]).requestBody.seconds, 10);
 });
 
@@ -413,8 +460,29 @@ test("multipart preserves an input_reference URL alongside an uploaded reference
     vendor.parts.filter((part) => part.fileRef).map((part) => part.fileRef),
     [file.ref]
   );
+  const upload = { __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 };
+  const references = [image, upload];
   const gateway = plugin.buildSubmitRequest({ ...ctx, upstream: { kind: "new_api" }, upstreamModel: base.model });
-  assert.deepEqual(gateway.body.images, [image, { __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 }]);
+  assert.deepEqual(gateway.body.images, references);
+  assert.equal(gateway.body.size, "768P");
+
+  const config = { defaults: { submitFormat: "json", resolutionCase: "lower" } };
+  const forced = plugin.buildSubmitRequest({ ...ctx, config });
+  assert.equal(forced.headers["Content-Type"], "application/json");
+  assert.deepEqual(forced.body, { model: base.upstreamModel, prompt: "p", seconds: 5, size: "768p", images: references });
+  const uploadOnly = surfaces.multipart({ prompt: "p" }, base.model, [file]);
+  const preserve = { defaults: { ...config.defaults, imageFormat: "preserve" } };
+  assert.deepEqual(plugin.buildSubmitRequest({ ...ctx, requestBody: uploadOnly.requestBody, config: preserve }).body.images, [upload]);
+
+  const urls = [image, "https://cdn.example/second.jpg"];
+  const decoded = surfaces.native({ prompt: "p", images: urls, metadata: { seed: 0 } });
+  const uploadConfig = { defaults: { submitFormat: "json", imageFormat: "scalar" }, models: { [base.model]: { submitFormat: "multipart" } } };
+  const multipart = plugin.buildSubmitRequest({ ...base, requestBody: decoded.requestBody, config: uploadConfig });
+  assert.equal(multipart.bodyType, "multipart");
+  assert.deepEqual(
+    multipart.parts.filter(({ name }) => name === "images" || name === "seed"),
+    [{ name: "seed", value: 0 }, ...urls.map((value) => ({ name: "images", value }))]
+  );
 });
 
 test("submission and polling URLs distinguish vendor and new_api upstreams", () => {

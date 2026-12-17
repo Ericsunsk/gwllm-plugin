@@ -79,8 +79,41 @@ function referenceType(field) {
   if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
 }
 
-const VIDEO_DURATION_FIELDS = ["seconds", "duration"];
 const VIDEO_DURATION_BOUNDS = [1, 3600];
+const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+
+function videoReferenceFieldSchema(type, title) {
+  const names = Object.keys(REFERENCE_TYPES).filter((field) => REFERENCE_TYPES[field] === type);
+  return { type: "string", title, enum: names.flatMap((field) => [field, field + "[]"]) };
+}
+
+const VIDEO_OUTBOUND_OPTIONS = {
+  sizeMode: { type: "string", title: { en: "Upstream size", zh: "上游尺寸" }, enum: ["omit", "pixels", "resolution"] },
+  sizeField: { type: "string", title: { en: "Upstream size field", zh: "上游尺寸字段" }, enum: ["size", "resolution"] },
+  resolutionCase: { type: "string", title: { en: "Upstream resolution case", zh: "上游分辨率大小写" }, enum: ["preserve", "lower", "upper"] },
+  submitFormat: { type: "string", title: { en: "Upstream submit format", zh: "上游提交格式" }, enum: ["auto", "json", "multipart"] },
+  durationField: { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: ["seconds", "duration"] },
+};
+
+const VIDEO_REFERENCE_OPTIONS = {
+  image: {
+    imageField: videoReferenceFieldSchema("image", { en: "Upstream reference image field", zh: "上游参考图字段" }),
+    imageFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference image format", zh: "JSON 参考图格式" } },
+  },
+  video: {
+    videoField: videoReferenceFieldSchema("video", { en: "Upstream reference video field", zh: "上游参考视频字段" }),
+    videoFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference video format", zh: "JSON 参考视频格式" } },
+  },
+  audio: {
+    audioField: videoReferenceFieldSchema("audio", { en: "Upstream reference audio field", zh: "上游参考音频字段" }),
+    audioFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference audio format", zh: "JSON 参考音频格式" } },
+  },
+};
+
+function videoOutboundSchema(imageOnly) {
+  const { image, video, audio } = VIDEO_REFERENCE_OPTIONS;
+  return imageOnly ? { ...VIDEO_OUTBOUND_OPTIONS, ...image } : { ...VIDEO_OUTBOUND_OPTIONS, ...image, ...video, ...audio };
+}
 
 function videoSecondsInRange(seconds, [min, max] = VIDEO_DURATION_BOUNDS) {
   return Number.isInteger(seconds) && seconds >= min && seconds <= max;
@@ -93,37 +126,45 @@ function parseVideoSeconds(value) {
   return seconds;
 }
 
-function videoChannelConfig(models, { imageOnly = false, capabilities }) {
-  function referenceField(type, title) {
-    const names = Object.keys(REFERENCE_TYPES).filter((field) => REFERENCE_TYPES[field] === type);
-    return { type: "string", title, enum: names.flatMap((field) => [field, field + "[]"]) };
+function videoChannelConfig(models, { imageOnly = false, capabilities, resolutions }) {
+  function limitsByResolution(limit, title) {
+    const properties = Object.fromEntries(resolutions.map((resolution) => [resolution, { ...limit, title: resolution }]));
+    return { type: "object", title, properties };
   }
 
   const count = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
   const [minimum, maximum] = VIDEO_DURATION_BOUNDS;
   const duration = { type: "integer", minimum, maximum };
-  const sizeMode = { type: "string", title: { en: "Upstream size", zh: "上游尺寸" }, enum: ["omit", "pixels", "resolution"] };
-  const imageField = referenceField("image", { en: "Upstream reference image field", zh: "上游参考图字段" });
-  const otherMedia = {
-    videoField: referenceField("video", { en: "Upstream reference video field", zh: "上游参考视频字段" }),
-    audioField: referenceField("audio", { en: "Upstream reference audio field", zh: "上游参考音频字段" }),
-    maxVideos: { ...count, title: { en: "Maximum reference videos", zh: "参考视频数量上限" } },
-    maxAudios: { ...count, title: { en: "Maximum reference audio files", zh: "参考音频数量上限" } },
-  };
+  const outbound = videoOutboundSchema(imageOnly);
   const modelProperties = {};
   for (const model of models) {
     const { seconds, requiresImage } = capabilities(model);
+    const imageCount = { ...count, minimum: requiresImage ? 1 : 0 };
     const properties = {
-      sizeMode,
-      imageField,
-      maxImages: { ...count, title: { en: "Maximum reference images", zh: "参考图数量上限" }, minimum: requiresImage ? 1 : 0 },
-      ...(!imageOnly ? otherMedia : {}),
+      ...outbound,
+      minImages: { ...imageCount, title: { en: "Minimum reference images", zh: "参考图数量下限" } },
+      maxImages: { ...imageCount, title: { en: "Maximum reference images", zh: "参考图数量上限" } },
+      maxReferencesByResolution: limitsByResolution(imageCount, { en: "Maximum references by resolution", zh: "按分辨率设置参考素材数量上限" }),
     };
+    if (!imageOnly) {
+      properties.maxVideos = { ...count, title: { en: "Maximum reference videos", zh: "参考视频数量上限" } };
+      properties.maxAudios = { ...count, title: { en: "Maximum reference audio files", zh: "参考音频数量上限" } };
+      properties.maxReferences = { ...imageCount, title: { en: "Maximum total references", zh: "参考素材总数上限" } };
+    }
     if (seconds) {
-      properties.durationField = { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: VIDEO_DURATION_FIELDS };
       properties.minSeconds = { ...duration, title: { en: "Minimum duration (seconds)", zh: "最短时长（秒）" } };
       properties.maxSeconds = { ...duration, title: { en: "Maximum duration (seconds)", zh: "最长时长（秒）" } };
-    }
+      properties.maxSecondsByResolution = limitsByResolution(duration, { en: "Maximum duration by resolution (seconds)", zh: "按分辨率设置最长时长（秒）" });
+      properties.defaultSeconds = { ...duration, title: { en: "Default duration (seconds)", zh: "默认时长（秒）" } };
+      properties.allowedSeconds = {
+        type: "array",
+        title: { en: "Allowed durations (seconds)", zh: "允许的时长（秒）" },
+        items: { ...duration, title: { en: "Duration (seconds)", zh: "时长（秒）" } },
+        minItems: 1,
+        maxItems: maximum,
+        uniqueItems: true,
+      };
+    } else delete properties.durationField;
     modelProperties[model] = { type: "object", title: model, properties };
   }
   const example = { [models[0]]: { sizeMode: "pixels" } };
@@ -131,6 +172,7 @@ function videoChannelConfig(models, { imageOnly = false, capabilities }) {
   return {
     type: "object",
     properties: {
+      defaults: { type: "object", title: { en: "Default upstream video settings", zh: "默认上游视频设置" }, properties: outbound },
       models: {
         type: "object",
         title: { en: "Upstream video settings", zh: "上游视频设置" },
@@ -145,55 +187,178 @@ function videoChannelConfig(models, { imageOnly = false, capabilities }) {
   };
 }
 
-function videoChannelDurationRange(options, model, defaultDuration) {
-  for (const key of ["minSeconds", "maxSeconds"]) {
-    const value = options?.[key];
-    if (value !== undefined && (!defaultDuration || !videoSecondsInRange(value))) throw new Error("Invalid channel " + key + " for " + model);
+function videoResolutionLimit(limits, key, model, resolution, minimum, maximum) {
+  if (limits === undefined) return;
+  const limit = limits?.[resolution];
+  if (!plainObject(limits) || (limit !== undefined && (!Number.isSafeInteger(limit) || limit < minimum || limit > maximum))) {
+    throw new Error("Invalid channel " + key + " for " + model);
   }
-  if (!defaultDuration) return;
-  const min = options?.minSeconds ?? defaultDuration[0];
-  const max = options?.maxSeconds ?? defaultDuration[1];
-  if (min > max) throw new Error("Channel duration limits for " + model + " do not allow any supported duration");
-  return [min, max];
+  return limit;
 }
 
-function videoChannelOptions(config, model, capabilities, { seconds, counts, resolution }, defaultDurationMessage) {
+function videoDurationInput(config, model, profile, requested) {
+  const settings = config?.models?.[model] ?? {};
+  if (!profile.seconds) return { settings };
+  const configuredDefault = settings.defaultSeconds;
+  if (configuredDefault !== undefined && !videoSecondsInRange(configuredDefault)) throw new Error("Invalid channel defaultSeconds for " + model);
+  return { settings, configuredDefault, seconds: requested ?? configuredDefault ?? profile.defaultSeconds };
+}
+
+function videoChannelDurationLimits(config, model, profile, resolution, requested) {
+  const { settings, configuredDefault, seconds } = videoDurationInput(config, model, profile, requested);
+  const modelRange = profile.seconds;
+  if (!modelRange) {
+    for (const key of ["minSeconds", "maxSeconds", "defaultSeconds", "allowedSeconds", "maxSecondsByResolution"]) {
+      if (settings[key] !== undefined) throw new Error("Invalid channel " + key + " for " + model);
+    }
+    return {};
+  }
+  const { minSeconds, maxSeconds, maxSecondsByResolution, allowedSeconds: allowed } = settings;
+  for (const [key, value] of Object.entries({ minSeconds, maxSeconds })) {
+    if (value !== undefined && !videoSecondsInRange(value)) throw new Error("Invalid channel " + key + " for " + model);
+  }
+  let listMin;
+  let listMax;
+  if (allowed !== undefined) {
+    const [min, max] = VIDEO_DURATION_BOUNDS;
+    if (!Array.isArray(allowed) || !allowed.length || allowed.length > max) {
+      throw new Error("Invalid channel allowedSeconds for " + model);
+    }
+    const bounds = [minSeconds ?? min, maxSeconds ?? max];
+    const seen = new Set();
+    for (const value of allowed) {
+      if (!videoSecondsInRange(value, bounds) || seen.has(value)) {
+        throw new Error("Invalid channel allowedSeconds for " + model);
+      }
+      seen.add(value);
+      listMin = Math.min(listMin ?? value, value);
+      listMax = Math.max(listMax ?? value, value);
+    }
+  }
+  const min = minSeconds ?? listMin ?? modelRange[0];
+  const configuredMax = maxSeconds ?? listMax;
+  const max = configuredMax ?? modelRange[1];
+  const variantMax = videoResolutionLimit(maxSecondsByResolution, "maxSecondsByResolution", model, resolution, ...VIDEO_DURATION_BOUNDS);
+  const effectiveMax = variantMax ?? max;
+  const modelMax =
+    configuredMax ??
+    Object.values(maxSecondsByResolution ?? {}).reduce((upper, limit) => {
+      return videoSecondsInRange(limit) ? Math.max(upper, limit) : upper;
+    }, max);
+  if (min > modelMax) throw new Error("Channel duration limits for " + model + " do not allow any supported duration");
+  if (configuredDefault !== undefined && (configuredDefault < min || configuredDefault > modelMax || (allowed && !allowed.includes(configuredDefault)))) {
+    throw new Error("Invalid channel defaultSeconds for " + model);
+  }
+  if (min > effectiveMax) {
+    const limits = allowed ? "allowedSeconds and duration limits" : "duration limits";
+    throw new Error("Channel " + limits + " for " + model + " at " + resolution + " do not allow any supported duration. Adjust seconds or duration.");
+  }
+  return { seconds, range: [min, effectiveMax], allowed, channelBounds: minSeconds !== undefined || maxSeconds !== undefined || variantMax !== undefined };
+}
+
+function videoSubmitDuration(config, model, profile, { requested, resolution }, defaultDurationMessage) {
+  const { seconds, range, allowed, channelBounds } = videoChannelDurationLimits(config, model, profile, resolution, requested);
+  if (!range) return;
+  const withinDurationRange = videoSecondsInRange(seconds, range);
+  if (allowed && (!withinDurationRange || !allowed.includes(seconds))) {
+    const available = allowed.filter((value) => videoSecondsInRange(value, range));
+    const subject = "Channel allowedSeconds for " + model;
+    if (!available.length) throw new Error(subject + " does not allow any supported duration at " + resolution + ". Adjust seconds or duration.");
+    const message = available.length <= 10 ? "requires one of " + available.join(", ") : "does not include " + seconds;
+    throw new Error(subject + " " + message + " seconds. Adjust seconds or duration.");
+  }
+  if (!withinDurationRange) {
+    if (!channelBounds) throw new Error(defaultDurationMessage(range));
+    const [min, max] = range;
+    const duration = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
+    throw new Error("Channel requires " + duration + " for " + model + ". Adjust seconds or duration.");
+  }
+  return seconds;
+}
+
+function validateVideoOutboundOption(value, key, model, allowed) {
+  if (value !== undefined && !allowed?.includes(value)) throw new Error("Invalid channel " + key + " for " + model);
+}
+
+function videoSubmitOptions(config, model, profile, input, defaultDurationMessage) {
+  const { resolution, counts, automaticMultipart } = input;
   const models = config?.models;
   if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
   const settings = models?.[model];
-  const options = settings === undefined ? {} : plainObject(settings);
-  if (!options) throw new Error("Invalid channel configuration for " + model);
+  if (settings !== undefined && !plainObject(settings)) throw new Error("Invalid channel configuration for " + model);
+  const defaults = config?.defaults;
+  if (defaults !== undefined && !plainObject(defaults)) throw new Error("Invalid channel defaults configuration");
+  const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
-  const { seconds: defaultDuration, references, referencesByResolution, requiresImage } = capabilities;
-  if (options.durationField !== undefined && (!defaultDuration || !VIDEO_DURATION_FIELDS.includes(options.durationField))) {
-    throw new Error("Invalid channel durationField for " + model);
+  const outbound = videoOutboundSchema(counts.video === undefined);
+  if (!profile.seconds) delete outbound.durationField;
+  for (const key of Object.keys(outbound)) {
+    if (options[key] === undefined) options[key] = defaults?.[key];
   }
-  const durationRange = videoChannelDurationRange(options, model, defaultDuration);
-  if (durationRange && !videoSecondsInRange(seconds, durationRange)) {
-    if (options.minSeconds === undefined && options.maxSeconds === undefined) throw new Error(defaultDurationMessage(durationRange));
-    const [min, max] = durationRange;
-    const allowed = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
-    throw new Error("Channel requires " + allowed + " for " + model + ". Adjust seconds or duration.");
+  for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
+    validateVideoOutboundOption(options[key], key, model, outbound[key]?.enum);
   }
+  const seconds = videoSubmitDuration(config, model, profile, input, defaultDurationMessage);
+  const { submitFormat = "auto" } = options;
+  const multipart = submitFormat === "multipart" || (submitFormat === "auto" && automaticMultipart);
+  validateVideoReferences(options, model, profile, { counts, resolution, multipart });
+  return { options, seconds, multipart };
+}
+
+function validateVideoMinimumImages(model, minImages, imageCount) {
+  if (imageCount >= minImages) return;
+  const requirement = minImages === 1 ? "one reference image." : minImages + " reference images on this channel.";
+  throw new Error(model + " requires at least " + requirement);
+}
+
+function validateVideoReferences(options, model, { references, referencesByResolution, requiresImage }, { counts, resolution, multipart }) {
   const variantLimits = referencesByResolution?.[resolution];
   const defaultCounts = variantLimits ?? references;
+  const imageOnly = counts.video === undefined;
+  const minimumImages = requiresImage ? 1 : 0;
+  const { maxReferences, minImages = minimumImages } = options;
+  const validCount = (count, minimum) => Number.isSafeInteger(count) && count >= minimum;
+  const validMinimum = validCount(minImages, minimumImages);
+  const validTotalLimit = imageOnly || maxReferences === undefined || validCount(maxReferences, minimumImages);
+  const variantMaxReferences = videoResolutionLimit(
+    options.maxReferencesByResolution,
+    "maxReferencesByResolution",
+    model,
+    resolution,
+    minimumImages,
+    Number.MAX_SAFE_INTEGER
+  );
+  const totalLimit = imageOnly ? undefined : (variantMaxReferences ?? maxReferences);
   for (const [type, limitKey, label] of [
     ["image", "maxImages", "image"],
     ["video", "maxVideos", "video"],
     ["audio", "maxAudios", "audio file"],
   ]) {
-    const fieldKey = type + "Field";
-    const field = options[fieldKey];
     const count = counts[type];
-    if (field !== undefined && (count === undefined || typeof field !== "string" || referenceType(field) !== type)) {
-      throw new Error("Invalid channel " + fieldKey + " for " + model);
+    for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
+      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition.enum);
     }
-    const override = options[limitKey];
-    const minimum = type === "image" && requiresImage ? 1 : 0;
-    if (override !== undefined && (count === undefined || !Number.isSafeInteger(override) || override < minimum)) {
+    const configuredLimit = options[limitKey];
+    const minimum = type === "image" ? minimumImages : 0;
+    if (configuredLimit !== undefined && (count === undefined || !validCount(configuredLimit, minimum))) {
       throw new Error("Invalid channel " + limitKey + " for " + model);
     }
+    const variantOverride = imageOnly && type === "image" ? variantMaxReferences : undefined;
+    const override = variantOverride ?? configuredLimit;
     const limit = override ?? defaultCounts?.[type];
+    if (type === "image" && validMinimum && validTotalLimit) {
+      const formatLimit = !multipart && options.imageFormat === "scalar" ? 1 : Infinity;
+      const effectiveMax = Math.min(limit ?? Infinity, totalLimit ?? Infinity, formatLimit);
+      if (minImages > effectiveMax) {
+        let source = 'JSON imageFormat "scalar"';
+        if (effectiveMax === limit) {
+          source = variantOverride !== undefined ? "maxReferencesByResolution" : configuredLimit === undefined ? "the model image limit" : limitKey;
+        } else if (effectiveMax === totalLimit) {
+          source = variantMaxReferences === undefined ? "maxReferences" : "maxReferencesByResolution";
+        }
+        throw new Error(`Invalid channel configuration for ${model} at ${resolution}: minImages ${minImages} exceeds ${source} (${effectiveMax}).`);
+      }
+    }
     if (limit === undefined || count <= limit) continue;
     if (override !== undefined) {
       throw new Error("The reference " + label + " limit for " + model + " on this channel is " + limit + ".");
@@ -203,14 +368,40 @@ function videoChannelOptions(config, model, capabilities, { seconds, counts, res
     const variant = variantLimits ? " at " + resolution : "";
     throw new Error(model + " supports at most " + limit + " " + media + variant + ".");
   }
-  return options;
+  if (!validMinimum) throw new Error("Invalid channel minImages for " + model);
+  validateVideoMinimumImages(model, minImages, counts.image);
+  if (!validTotalLimit) throw new Error("Invalid channel maxReferences for " + model);
+  if (totalLimit !== undefined && counts.image + counts.video + counts.audio > totalLimit) {
+    throw new Error("The total reference limit for " + model + " on this channel is " + totalLimit + ".");
+  }
 }
 
-function videoSubmitSize(mode, resolution, dimensions, defaultSize) {
-  if (mode === "omit") return undefined;
-  if (mode === "pixels") return dimensions;
-  if (mode === "resolution") return resolution;
-  return defaultSize;
+function videoSubmitReferences(value, format, field) {
+  if (format === "array") return Array.isArray(value) ? value : [value];
+  if (format !== "scalar" || !Array.isArray(value)) return value;
+  if (value.length !== 1) throw new Error(field + " must contain a single reference on this channel.");
+  return value[0];
+}
+
+function videoSubmitSize({ sizeMode, resolutionCase }, resolution, dimensions, defaultSize) {
+  if (sizeMode === "omit") return undefined;
+  if (sizeMode === "pixels") return dimensions;
+  const size = sizeMode === "resolution" ? resolution : defaultSize;
+  if (size?.toLowerCase() === resolution) {
+    if (resolutionCase === "lower") return resolution;
+    if (resolutionCase === "upper") return resolution.toUpperCase();
+  }
+  return size;
+}
+
+function validateNoVideoFileReferences(value) {
+  const pending = [value];
+  while (pending.length) {
+    const entry = pending.pop();
+    if (!entry || typeof entry !== "object") continue;
+    if (Object.prototype.hasOwnProperty.call(entry, "__fileRef")) throw new Error("__fileRef is reserved for uploaded files");
+    for (const child of Object.values(entry)) pending.push(child);
+  }
 }
 
 function validateResponsesInput(req) {
@@ -509,7 +700,7 @@ const UNSUPPORTED_PARAMETERS = ["n", "quality", "count", "batch_size"];
 const RESERVED_METADATA_KEYS = ["seconds", "duration", "size", "resolution", ...UNSUPPORTED_PARAMETERS];
 
 function submitCapabilities(model) {
-  return SUBMIT_CAPABILITIES[model] ?? { seconds: VIDEO_DURATION_BOUNDS };
+  return { seconds: VIDEO_DURATION_BOUNDS, defaultSeconds: DEFAULT_SECONDS, ...SUBMIT_CAPABILITIES[model] };
 }
 
 export const meta = {
@@ -517,14 +708,14 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.13",
+  version: "1.0.14",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
-  channelConfig: videoChannelConfig(MODEL_NAMES, { capabilities: submitCapabilities }),
+  channelConfig: videoChannelConfig(MODEL_NAMES, { capabilities: submitCapabilities, resolutions: RESOLUTIONS }),
   usageSchema: {},
   usageProfiles: MODEL_NAMES.map((model) => ({
     models: [model],
@@ -565,7 +756,7 @@ function requestVideoSize(req, defaultResolution) {
 
 function requestSeconds(req) {
   const value = req.seconds === undefined ? req.duration : req.seconds;
-  if (value === undefined) return DEFAULT_SECONDS;
+  if (value === undefined) return;
   const seconds = parseVideoSeconds(value);
   if (req.seconds !== undefined && req.duration !== undefined && seconds !== parseVideoSeconds(req.duration))
     throw new Error("seconds and duration must match");
@@ -630,7 +821,7 @@ function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
   const seconds = requestSeconds(req);
   const output = requestVideoSize(req, VIDEO_MODELS[canonical].defaultResolution);
   const references = normalizeReferences(req, files ?? []);
-  const body = { model: canonical, prompt, seconds, size: output.size, ...references.fields };
+  const body = { model: canonical, prompt, ...(seconds === undefined ? {} : { seconds }), size: output.size, ...references.fields };
   if (req.metadata !== undefined) {
     if (!plainObject(req.metadata)) throw new Error("metadata must be an object");
     // Metadata is descriptive, never an alternative source of generation parameters.
@@ -659,34 +850,47 @@ function videoReferenceField(options, field) {
 export function buildSubmitRequest(ctx) {
   const { intent, references, upstreamModel } = normalizeRequest(ctx);
   const { model, modelVariant } = intent;
-  const { prompt, seconds, size, metadata } = intent.requestBody;
-  const capabilities = submitCapabilities(model);
-  const options = videoChannelOptions(
-    ctx.config,
-    model,
-    capabilities,
-    { seconds, counts: references.counts, resolution: modelVariant },
-    ([min, max]) => model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration."
-  );
-  if (capabilities.requiresImage && !references.counts.image) throw new Error(model + " requires at least one reference image.");
-  const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
-  const upstreamSize = videoSubmitSize(options.sizeMode, modelVariant, size, VIDEO_MODELS[model].omitUpstreamSize ? undefined : size);
-  if (upstreamSize !== undefined) body.size = upstreamSize;
-  let formReferences = false;
-  for (const [field, urls] of Object.entries(references.fields)) {
-    const isArray = Array.isArray(urls);
-    for (const url of isArray ? urls : [urls]) validateReferenceURLType(field, url);
-    if (field !== "input_reference" || isArray) formReferences = true;
-    body[videoReferenceField(options, field)] = urls;
-  }
-  if (metadata !== undefined) body.metadata = metadata;
+  const { prompt, size, metadata, seconds: requested } = intent.requestBody;
   const files = ctx.files ?? [];
-  for (const file of files) validateReferenceMediaType(file.field, file.mimeType);
-  const headers = { Authorization: "Bearer " + ctx.apiKey, Accept: "application/json" };
-  const request = { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, action: intent.action };
+  const fields = Object.entries(references.fields);
   const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
   // A legacy form with one input_reference URL has always submitted JSON.
-  if (files.length || (clientMultipart && formReferences)) {
+  const automaticMultipart = files.length > 0 || (clientMultipart && fields.some(([field, urls]) => field !== "input_reference" || Array.isArray(urls)));
+  const { options, seconds, multipart } = videoSubmitOptions(
+    ctx.config,
+    model,
+    submitCapabilities(model),
+    { requested, resolution: modelVariant, counts: references.counts, automaticMultipart },
+    ([min, max]) => model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration."
+  );
+
+  const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
+  const upstreamSize = videoSubmitSize(options, modelVariant, size, VIDEO_MODELS[model].omitUpstreamSize ? undefined : size);
+  if (upstreamSize !== undefined) body[options.sizeField ?? "size"] = upstreamSize;
+  function setJSONReference(field, value) {
+    const name = videoReferenceField(options, field);
+    body[name] = videoSubmitReferences(value, options[referenceType(field) + "Format"], name);
+  }
+  for (const [field, urls] of fields) {
+    for (const url of Array.isArray(urls) ? urls : [urls]) validateReferenceURLType(field, url);
+    if (multipart) body[videoReferenceField(options, field)] = urls;
+    else setJSONReference(field, urls);
+  }
+  if (metadata !== undefined) {
+    if (options.submitFormat === "json") validateNoVideoFileReferences(metadata);
+    body.metadata = metadata;
+  }
+  const jsonFiles = {};
+  for (const file of files) {
+    validateReferenceMediaType(file.field, file.mimeType);
+    if (!multipart) (jsonFiles[file.field] ??= []).push({ __fileRef: file.ref, encoding: "dataUrl" });
+  }
+  for (const [field, uploads] of Object.entries(jsonFiles)) {
+    setJSONReference(field, uploads.length === 1 ? uploads[0] : uploads);
+  }
+  const headers = { Authorization: "Bearer " + ctx.apiKey, Accept: "application/json" };
+  const request = { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, action: intent.action };
+  if (multipart) {
     const parts = [];
     for (const [name, value] of Object.entries(body)) {
       for (const entry of Array.isArray(value) ? value : [value]) {
@@ -705,7 +909,9 @@ export function buildSubmitRequest(ctx) {
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
   const { intent } = normalizeRequest(ctx);
-  return { seconds: intent.requestBody.seconds, resolution: intent.modelVariant };
+  const { model, modelVariant, requestBody } = intent;
+  const { seconds } = videoDurationInput(ctx.config, model, submitCapabilities(model), requestBody.seconds);
+  return { seconds, resolution: modelVariant };
 }
 
 export function parseSubmitResponse(_ctx, response) {

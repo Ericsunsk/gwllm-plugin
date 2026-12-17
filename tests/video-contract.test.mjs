@@ -487,22 +487,56 @@ for (const key of keys) {
   });
 
   test(`${meta.key} groups applicable channel options and valid limits by public model`, () => {
-    const durationLimits = ["minSeconds", "maxSeconds"];
-    const sharedFields = ["sizeMode", "imageField", "maxImages"];
-    if (isOpenAI) sharedFields.push("videoField", "audioField", "maxVideos", "maxAudios");
-    assert.deepEqual(Object.keys(meta.channelConfig.properties), ["models"]);
-    const { properties: settings } = meta.channelConfig.properties.models;
+    const durationLimits = ["minSeconds", "maxSeconds", "defaultSeconds"];
+    const secondsSchema = { type: "integer", minimum: 1, maximum: 3600 };
+    const referenceFormats = ["array", "preserve", "scalar"];
+    const configEnums = {
+      sizeMode: ["omit", "pixels", "resolution"],
+      sizeField: ["resolution", "size"],
+      resolutionCase: ["lower", "preserve", "upper"],
+      submitFormat: ["auto", "json", "multipart"],
+      imageFormat: referenceFormats,
+      ...(isOpenAI ? { videoFormat: referenceFormats, audioFormat: referenceFormats } : {}),
+    };
+    const outputFields = [...Object.keys(configEnums), "imageField", ...(isOpenAI ? ["videoField", "audioField"] : [])];
+    const referenceLimits = ["minImages", "maxImages", "maxReferencesByResolution", ...(isOpenAI ? ["maxVideos", "maxAudios", "maxReferences"] : [])];
+    const { properties: config } = meta.channelConfig;
+    assert.deepEqual(Object.keys(config).sort(), ["defaults", "models"]);
+    assert.deepEqual(Object.keys(config.defaults.properties).sort(), [...outputFields, "durationField"].sort());
+    for (const [field, values] of Object.entries(configEnums)) {
+      assert.deepEqual([...config.defaults.properties[field].enum].sort(), values, field);
+    }
+    const { properties: settings } = config.models;
     assert.deepEqual(Object.keys(settings), models);
     const requiresImage = isOpenAI ? "muse-video" : "minimax-h3";
     for (const [model, { properties }] of Object.entries(settings)) {
       const hasDuration = isOpenAI || model === "minimax-h3" || model.startsWith("seedance-");
-      assert.deepEqual(Object.keys(properties).sort(), sharedFields.concat(hasDuration ? ["durationField", ...durationLimits] : []).sort(), model);
-      assert.equal(properties.maxImages.minimum, Number(model === requiresImage), model);
+      const durationFields = hasDuration ? ["durationField", ...durationLimits, "allowedSeconds", "maxSecondsByResolution"] : [];
+      const modelFields = outputFields.concat(referenceLimits, durationFields);
+      assert.deepEqual(Object.keys(properties).sort(), modelFields.sort(), model);
+      for (const [field, values] of Object.entries(configEnums)) {
+        assert.deepEqual([...properties[field].enum].sort(), values, `${model}.${field}`);
+      }
+      const countLimits = { type: "integer", minimum: Number(model === requiresImage), maximum: Number.MAX_SAFE_INTEGER };
+      for (const field of ["minImages", "maxImages", ...(isOpenAI ? ["maxReferences"] : [])]) {
+        const { type, minimum, maximum } = properties[field];
+        assert.deepEqual({ type, minimum, maximum }, countLimits, `${model}.${field}`);
+      }
+      for (const [field, limits] of [["maxReferencesByResolution", countLimits], ...(hasDuration ? [["maxSecondsByResolution", secondsSchema]] : [])]) {
+        assert.equal(properties[field].type, "object", `${model}.${field}`);
+        assert.deepEqual(Object.keys(properties[field].properties).sort(), [...resolutions].sort(), `${model}.${field}`);
+        for (const [resolution, { type, minimum, maximum }] of Object.entries(properties[field].properties)) {
+          assert.deepEqual({ type, minimum, maximum }, limits, `${model}.${field}.${resolution}`);
+        }
+      }
       if (hasDuration) {
         for (const field of durationLimits) {
           const { type, minimum, maximum } = properties[field];
-          assert.deepEqual({ type, minimum, maximum }, { type: "integer", minimum: 1, maximum: 3600 }, `${model}.${field}`);
+          assert.deepEqual({ type, minimum, maximum }, secondsSchema, `${model}.${field}`);
         }
+        const { type, minItems, uniqueItems, items } = properties.allowedSeconds;
+        assert.deepEqual({ type, minItems, uniqueItems }, { type: "array", minItems: 1, uniqueItems: true }, model);
+        assert.deepEqual({ type: items.type, minimum: items.minimum, maximum: items.maximum }, secondsSchema, model);
       }
     }
     if (isOpenAI) {
@@ -512,6 +546,183 @@ for (const key of keys) {
         assert.ok(field.maximum >= 1);
       }
     }
+  });
+
+  test(`${key} defaults only omitted durations and settles using the submitted range independently of the allowed list`, () => {
+    const model = "seedance-2.0";
+    const config = { defaults: { durationField: "duration" }, models: { [model]: { allowedSeconds: [10, 5, 8], defaultSeconds: 8 } } };
+    for (const [surface, decode] of Object.entries(surfaces)) {
+      for (const seconds of [undefined, 5, 10]) {
+        const expected = seconds ?? 8;
+        const input = seconds === undefined ? { prompt: "p" } : { prompt: "p", duration: seconds };
+        const { requestBody } = decode(input, model);
+        const ctx = { ...upstream, model, requestBody, config };
+        assert.equal(Object.hasOwn(requestBody, "seconds"), seconds !== undefined, surface);
+        assert.deepEqual(
+          plugin.buildSubmitRequest(ctx).body,
+          { model: upstream.upstreamModel, prompt: "p", duration: expected, size: isOpenAI ? "1280x720" : "720p" },
+          surface
+        );
+        assert.deepEqual(plugin.extractUsage(ctx), { seconds: expected, resolution: "720p" }, surface);
+      }
+      const { requestBody } = decode({ prompt: "p", seconds: 6 }, model);
+      assert.throws(() => plugin.buildSubmitRequest({ ...upstream, model, requestBody, config }), /allowedSeconds/, surface);
+    }
+    const ctx = { ...upstream, model, requestBody: surfaces.video({ prompt: "p" }, model).requestBody, config };
+    const { state } = plugin.parseSubmitResponse(ctx, { body: { id: "upstream-task" } });
+    const task = { ...upstream, model, state: JSON.parse(JSON.stringify(state ?? null)) };
+    for (const [seconds, expected] of [
+      [6, { seconds: 6 }],
+      [10, { seconds: 10 }],
+      [11, isOpenAI ? { seconds: 11 } : null],
+      [8.5, isOpenAI ? { seconds: 8.5 } : null],
+    ]) {
+      assert.deepEqual(plugin.extractUsageOnComplete(task, {}, { seconds }), expected, String(seconds));
+    }
+  });
+
+  test(`${key} validates configured duration and reference limits before submission`, () => {
+    const model = "seedance-2.0";
+    const ctx = { ...upstream, model, requestBody: surfaces.video({ prompt: "p", seconds: 8 }, model).requestBody };
+    for (const [options, message] of [
+      [{ allowedSeconds: [] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 8] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 0] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 3601] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 8.5] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, "10"] }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 10], minSeconds: 9 }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 10], maxSeconds: 9 }, /allowedSeconds/],
+      [{ allowedSeconds: [8, 10], defaultSeconds: 9 }, /defaultSeconds/],
+      [{ minSeconds: 5, maxSeconds: 10, defaultSeconds: 11 }, /defaultSeconds/],
+      [{ maxSecondsByResolution: [10] }, /maxSecondsByResolution/],
+      [{ maxSecondsByResolution: { "720p": 10.5 } }, /maxSecondsByResolution/],
+      [{ maxSeconds: 10, maxReferencesByResolution: { "720p": -1 } }, /maxReferencesByResolution/],
+      [{ maxSeconds: 10, minImages: 0.5 }, /minImages/],
+    ]) {
+      const config = { models: { [model]: options } };
+      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config }), message, JSON.stringify(options));
+    }
+    const config = { models: { [model]: { allowedSeconds: [8, 10] } } };
+    assert.equal(plugin.buildSubmitRequest({ ...ctx, config }).body.seconds, 8);
+    assert.deepEqual(plugin.extractUsage({ ...ctx, config }), { seconds: 8, resolution: "720p" });
+    const { requestBody } = surfaces.video({ prompt: "p" }, model);
+    assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config, requestBody }), /seconds/i);
+  });
+
+  test(`${key} reports invalid duration and image limits before later invalid reference field names`, () => {
+    const model = "minimax-h3";
+    const { requestBody } = surfaces.video({ prompt: "p", size: "768p", seconds: 8, images: ["https://cdn.example/one.png"] }, model);
+    for (const [options, message] of [
+      [{ minSeconds: 9, maxSeconds: 7, imageField: "model" }, /do not allow any supported duration/],
+      [{ maxImages: 0, videoField: "model" }, isOpenAI ? /reference image limit/ : /Invalid channel maxImages/],
+    ]) {
+      const config = { models: { [model]: options } };
+      assert.throws(() => plugin.buildSubmitRequest({ ...upstream, model, requestBody, config }), message);
+    }
+  });
+
+  test(`${key} applies duration limits per resolution with a shared allowed list and default`, () => {
+    const model = "seedance-2.0";
+    const settings = { minSeconds: 5, maxSeconds: 15, defaultSeconds: 10, allowedSeconds: [5, 8, 10, 15], maxSecondsByResolution: { "1080p": 8 } };
+    const config = { models: { [model]: settings } };
+    for (const [size, seconds] of [
+      ["1080x1920", 5],
+      ["1080x1920", 8],
+      ["720p", undefined],
+    ]) {
+      const expected = seconds ?? 10;
+      const input = seconds === undefined ? { prompt: "p", size } : { prompt: "p", size, seconds };
+      const { requestBody, modelVariant } = surfaces.responses(input, model);
+      const ctx = { ...upstream, model, requestBody, config };
+      assert.equal(plugin.buildSubmitRequest(ctx).body.seconds, expected);
+      assert.deepEqual(plugin.extractUsage(ctx), { seconds: expected, resolution: modelVariant });
+    }
+    for (const seconds of [undefined, 10, 7]) {
+      const input = seconds === undefined ? { prompt: "p", size: "1080p" } : { prompt: "p", size: "1080p", seconds };
+      const { requestBody } = surfaces.video(input, model);
+      const ctx = { ...upstream, model, requestBody, config };
+      assert.throws(() => plugin.buildSubmitRequest(ctx), /requires one of 5, 8 seconds/);
+      assert.deepEqual(plugin.extractUsage(ctx), { seconds: seconds ?? settings.defaultSeconds, resolution: "1080p" });
+    }
+  });
+
+  test(`${key} applies channel defaults and model output overrides independently of routing and usage`, () => {
+    const model = "veo-3.1";
+    const input = { prompt: "p", size: "2160x3840", ...(isOpenAI ? {} : { quality: "4K" }) };
+    const { modelVariant, requestBody } = surfaces.video(input, model);
+    const config = { defaults: { sizeMode: "resolution", sizeField: "resolution", resolutionCase: "upper", submitFormat: "multipart" } };
+    const ctx = { ...upstream, model, requestBody, config };
+    const multipart = plugin.buildSubmitRequest(ctx);
+    assert.equal(multipart.bodyType, "multipart");
+    assert.ok(multipart.parts.some(({ name, value }) => name === "resolution" && value === "4K"));
+    const options = { resolutionCase: "preserve", submitFormat: "json" };
+    const override = { ...config, models: { [model]: options } };
+    const { body } = plugin.buildSubmitRequest({ ...ctx, config: override });
+    assert.equal(body.resolution, "4k");
+    if (!isOpenAI) assert.equal(body.quality, "4k");
+    assert.equal(modelVariant, "4k");
+    assert.deepEqual(plugin.extractUsage(ctx), isOpenAI ? { seconds: 5, resolution: "4k" } : { resolution: "4k", quality: "4k" });
+    for (const [field, value] of [
+      ["sizeMode", "automatic"],
+      ["sizeField", "prompt"],
+      ["resolutionCase", "title"],
+      ["submitFormat", "form"],
+    ]) {
+      const message = new RegExp(`Invalid channel ${field} for ${model}`);
+      const defaults = { ...config.defaults, [field]: value };
+      const invalidModel = { ...override, models: { [model]: { ...options, [field]: value } } };
+      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { defaults } }), message);
+      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: invalidModel }), message);
+      const overrides = { [model]: { ...options, [field]: options[field] ?? config.defaults[field] } };
+      assert.equal(plugin.buildSubmitRequest({ ...ctx, config: { defaults, models: overrides } }).body.resolution, "4k");
+    }
+  });
+
+  test(`${key} distinguishes impossible image minima from requests outside a valid tier's limits`, () => {
+    const model = "seedance-2.0";
+    const images = ["https://cdn.example/one.png", "https://cdn.example/two.png", "https://cdn.example/three.png"];
+    const modelLimit = isOpenAI ? { maxReferences: 1 } : { maxImages: 1 };
+    const config = { models: { [model]: { minImages: 2, ...modelLimit, maxReferencesByResolution: { "1080p": 1, "720p": 2 } } } };
+    const submit = (size, count) => {
+      const { requestBody } = surfaces.video({ prompt: "p", size, images: images.slice(0, count) }, model);
+      return plugin.buildSubmitRequest({ ...upstream, model, requestBody, config });
+    };
+    for (const [size, count] of [
+      ["1080p", 1],
+      ["1080p", 2],
+      ["480p", 2],
+    ]) {
+      assert.throws(() => submit(size, count), new RegExp(`(?=.*[Cc]onfiguration)(?=.*minImages)(?=.*seedance-2\\.0)(?=.*${size})`));
+    }
+    assert.deepEqual(submit("720p", 2).body.images, images.slice(0, 2));
+    assert.throws(() => submit("720p", 1), /requires at least 2 reference images/);
+    assert.throws(() => submit("720p", 3), /reference limit.*2|reference image limit.*2/);
+  });
+
+  test(`${key} applies the scalar image ceiling only when the actual submission is JSON`, () => {
+    const model = "seedance-2.0";
+    const files = ["one.png", "two.png"].map((filename, index) => ({
+      field: "input_reference",
+      ref: index ? "request_file:input_reference#1" : "request_file:input_reference",
+      filename,
+      mimeType: "image/png",
+    }));
+    const config = { defaults: { submitFormat: "auto", imageFormat: "scalar" }, models: { [model]: { minImages: 2 } } };
+    const requestHeaders = { "Content-Type": "multipart/form-data; boundary=fixture" };
+    const { requestBody } = surfaces.multipart({ prompt: "p", input_reference: "https://cdn.example/one.png" }, model);
+    const conflict = /(?=.*[Cc]onfiguration)(?=.*minImages)(?=.*seedance-2\.0)(?=.*720p)/;
+    const ctx = { ...upstream, model, requestBody, requestHeaders, config };
+    assert.throws(() => plugin.buildSubmitRequest(ctx), conflict);
+    const upload = { ...ctx, requestBody: surfaces.multipart({ prompt: "p" }, model, files).requestBody, files };
+    const multipart = plugin.buildSubmitRequest(upload);
+    assert.equal(multipart.bodyType, "multipart");
+    assert.deepEqual(
+      multipart.parts.filter(({ fileRef }) => fileRef).map(({ fileRef }) => fileRef),
+      files.map(({ ref }) => ref)
+    );
+    const json = { ...config, defaults: { ...config.defaults, submitFormat: "json" } };
+    assert.throws(() => plugin.buildSubmitRequest({ ...upload, config: json }), conflict);
   });
 
   test(`${meta.key} rejects unsupported sizes at decode and submission and ignores invalid completion sizes`, () => {
@@ -530,23 +741,28 @@ for (const key of keys) {
   test(`${key} omits size for Muse Video uploads while retaining the selected billing resolution`, () => {
     const file = { field: "input_reference", ref: "request_file:input_reference", filename: "ref.png", mimeType: "image/png" };
     const intent = surfaces.multipart({ prompt: "p", resolution: "1080p" }, "muse-video", [file]);
+    const config = { defaults: { sizeMode: "resolution", sizeField: "resolution", resolutionCase: "upper" }, models: { "muse-video": { sizeMode: "omit" } } };
     assert.equal(intent.modelVariant, "1080p");
     for (const kind of ["vendor", "new_api"]) {
       const ctx = { ...upstream, upstream: { kind }, model: intent.model, requestBody: intent.requestBody, files: [file] };
-      const request = plugin.buildSubmitRequest(ctx);
+      const request = plugin.buildSubmitRequest(kind === "vendor" ? { ...ctx, config } : ctx);
       if (!isOpenAI && kind === "new_api") {
         assert.equal(Object.hasOwn(request.body, "size"), false);
         assert.equal(request.body.images[0].__fileRef, file.ref);
       } else {
         assert.equal(request.bodyType, "multipart");
         assert.equal(
-          request.parts.some((part) => part.name === "size"),
+          request.parts.some(({ name }) => name === "size" || name === "resolution"),
           false
         );
         assert.ok(request.parts.some((part) => part.fileRef === file.ref));
       }
       assert.equal(plugin.extractUsage(ctx).resolution, "1080p");
     }
+    const { requestBody } = surfaces.video({ prompt: "p", resolution: "1080p", input_reference: "https://cdn.example/ref.jpg" }, intent.model);
+    const { body } = plugin.buildSubmitRequest({ ...upstream, model: intent.model, requestBody, config });
+    assert.equal(Object.hasOwn(body, "size"), false);
+    assert.equal(Object.hasOwn(body, "resolution"), false);
   });
 
   for (const [name, decode] of Object.entries(surfaces)) {
