@@ -3,15 +3,58 @@ import { videoTestSuite } from "./helpers/video-requests.mjs";
 
 const base = { baseUrl: "https://upstream.example", apiKey: "test-key", model: "seedance-2.0", upstreamModel: "provider/mapped-id" };
 const image = "https://cdn.example/reference.png";
+const secondImage = "https://cdn.example/second.png";
+const mediaURLs = (kind, count) => Array.from({ length: count }, (_, index) => `https://cdn.example/${kind}/${index}`);
+const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixture" };
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.11");
+  assert.equal(plugin.meta.version, "1.0.12");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
   assert.equal(plugin.meta.channelTypes, undefined);
   assert.deepEqual(plugin.meta.protocols, [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"]);
+});
+
+test("HappyWan Video JSON preserves reference field names, URL shapes and order", () => {
+  for (const [fields, action, urls] of [
+    [["input_reference", "image", "images", "reference_images", "images[]"], "image_to_video", [image, secondImage]],
+    [["videos", "reference_videos"], "reference_to_video", mediaURLs("video", 2)],
+    [["audios", "reference_audios"], "reference_to_video", mediaURLs("audio", 2)],
+  ]) {
+    for (const field of fields) {
+      for (const reference of [urls[0], urls.slice(0, 1), urls]) {
+        const intent = surfaces.video({ "prompt": "p", [field]: reference, "unrelated": "ignored", "images[][]": [image] }, "happywan");
+        const request = plugin.buildSubmitRequest({ ...base, model: intent.model, requestBody: intent.requestBody });
+        assert.equal(intent.action, action, field);
+        assert.equal(request.action, action, field);
+        assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds: 5, size: "1280x720", [field]: reference }, field);
+      }
+    }
+  }
+});
+
+test("Video JSON ignores empty references and rejects malformed values and same-type aliases", () => {
+  const intent = surfaces.video({ prompt: "p", input_reference: "", images: [], videos: " \t ", reference_audios: [] });
+  const request = plugin.buildSubmitRequest({ ...base, requestBody: intent.requestBody });
+  assert.equal(intent.action, "text_to_video");
+  assert.equal(request.action, "text_to_video");
+  assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds: 5, size: "1280x720" });
+  const populated = surfaces.video({ prompt: "p", input_reference: image, images: [], reference_images: " " });
+  assert.equal(populated.requestBody.input_reference, image);
+  for (const field of ["input_reference", "reference_videos", "audios"]) {
+    for (const value of [null, 5, false, {}, [image, " "], [image, null], [[image]]]) {
+      assert.throws(() => surfaces.video({ prompt: "p", [field]: value }), /non-empty URL string/);
+    }
+  }
+  for (const [first, second, type] of [
+    ["input_reference", "images", "image"],
+    ["videos", "reference_videos", "video"],
+    ["audios", "reference_audios", "audio"],
+  ]) {
+    assert.throws(() => surfaces.video({ prompt: "p", [first]: image, [second]: [image] }), new RegExp(`only one ${type} reference field`, "i"));
+  }
 });
 
 test("OpenAI Video uses the requested seconds for every resolution", () => {
@@ -20,7 +63,9 @@ test("OpenAI Video uses the requested seconds for every resolution", () => {
     assert.equal(profile.schema.seconds.unit, "second");
     assert.equal(profile.schema.seconds.description.en, "Video generation unit price");
     for (const resolution of plugin.meta.modelVariants[model]) {
-      const intent = surfaces.video({ prompt: "p", resolution, seconds: 6 }, model.toUpperCase());
+      const value = { prompt: "p", resolution, seconds: 6 };
+      if (model === "muse-video") value.input_reference = image;
+      const intent = surfaces.video(value, model.toUpperCase());
       assert.equal(intent.model, model);
       assert.equal(intent.modelVariant, resolution);
       const ctx = { ...base, model: intent.model, requestBody: intent.requestBody };
@@ -31,32 +76,57 @@ test("OpenAI Video uses the requested seconds for every resolution", () => {
   assert.throws(() => surfaces.video({ prompt: "p" }, "unknown"), /Unsupported.*model/);
 });
 
-test("HappyWan and Muse Video accept the OpenAI Video duration range across all request formats", () => {
-  for (const model of ["happywan", "happywan-prime", "muse-video"]) {
-    for (const decode of Object.values(surfaces)) {
-      assert.deepEqual(decode({ prompt: "p" }, model).requestBody, { model, prompt: "p", seconds: 5, size: "1280x720" });
-      for (const seconds of [1, 3600]) {
-        const intent = decode({ prompt: "p", seconds, size: "4k" }, model);
+const durationRanges = [
+  ["happywan", 4, 45],
+  ["wan-3.0", 4, 30],
+  ["seedance-2.0", 4, 15],
+  ["seedance-2.0-fast", 4, 15],
+  ["seedance-2.0-mini", 4, 15],
+  ["seedance-2.5", 4, 30],
+  ["muse-video", 2, 10],
+  ["minimax-h3", 5, 15],
+  ["happywan-prime", 1, 3600],
+  ["veo-3.1", 1, 3600],
+];
+
+for (const [name, decode] of Object.entries(surfaces)) {
+  test(`${name}: model duration limits apply at submission and valid durations retain billing facts`, () => {
+    for (const [model, min, max] of durationRanges) {
+      const isMuse = model === "muse-video";
+      const value = { prompt: "p", size: "4k", ...(isMuse && { input_reference: image }) };
+      for (const seconds of [undefined, min, max]) {
+        const expectedSeconds = seconds ?? 5;
+        const intent = decode(seconds === undefined ? value : { ...value, duration: String(seconds) }, model);
+        assert.equal(intent.requestBody.seconds, expectedSeconds, model);
         const ctx = { ...base, model, requestBody: intent.requestBody };
         const request = plugin.buildSubmitRequest(ctx);
-        const expected = { model: base.upstreamModel, prompt: "p", seconds };
-        if (model !== "muse-video") expected.size = "3840x2160";
-        assert.deepEqual(request.body, expected);
-        const reserved = plugin.extractUsage(ctx);
-        assert.deepEqual(reserved, { seconds, resolution: "4k" });
-        const completed = plugin.extractUsageOnComplete(ctx, {}, request.body);
-        assert.deepEqual(completed, model === "muse-video" ? { seconds } : reserved);
-        assert.deepEqual({ ...reserved, ...completed }, reserved);
+        assert.deepEqual(
+          request.body,
+          {
+            model: base.upstreamModel,
+            prompt: "p",
+            seconds: expectedSeconds,
+            ...(isMuse ? { input_reference: image } : { size: "3840x2160" }),
+          },
+          model
+        );
+        const reserved = { seconds: expectedSeconds, resolution: "4k" };
+        assert.deepEqual(plugin.extractUsage(ctx), reserved, model);
+        assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, request.body), isMuse ? { seconds: expectedSeconds } : reserved, model);
       }
-      for (const seconds of [0, 1.5, 3601]) assert.throws(() => decode({ prompt: "p", seconds }, model), /duration must be an integer/);
+      if (min === 1) continue;
+      for (const seconds of [min - 1, max + 1]) {
+        const intent = decode({ ...value, seconds }, model);
+        assert.equal(intent.requestBody.seconds, seconds);
+        const message = new RegExp(`${model} supports ${min}–${max} seconds.*seconds or duration`);
+        assert.throws(() => plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody }), message);
+      }
     }
-  }
-});
+  });
+}
 
 test("Veo 3.1 preserves explicit 4k dimensions and measured duration", () => {
   for (const decode of Object.values(surfaces)) {
-    const defaults = decode({ prompt: "p" }, "veo-3.1");
-    assert.equal(defaults.requestBody.seconds, 5);
     for (const [size, expectedSize] of [
       ["4K", "3840x2160"],
       ["3840x2160", "3840x2160"],
@@ -100,7 +170,12 @@ for (const [name, decode] of Object.entries(surfaces)) {
     assert.equal(decode({ prompt: "p", seconds: 8, duration: 8 }).requestBody.seconds, 8);
     assert.throws(() => decode({ prompt: "p", seconds: 8, duration: 9 }), /must match/);
     assert.throws(() => decode({ prompt: "p", size: "1920x1080", resolution: "720p" }), /must match/);
-    assert.throws(() => decode({ prompt: "p", size: "1000x720" }), /Unsupported video size/);
+    for (const field of ["size", "resolution"]) {
+      assert.throws(
+        () => decode({ prompt: "p", [field]: "1000x720" }),
+        new RegExp(`Unsupported video size or resolution in ${field}.*480p, 720p, 768p, 1080p, 1440p, 4k.*1280x720.*720x1280.*configured channel`)
+      );
+    }
     for (const seconds of [0, -1, 3601, 1.5, "NaN", "", Infinity, null, true, [], {}]) {
       assert.throws(() => decode({ prompt: "p", seconds }), /duration must be an integer/);
     }
@@ -148,8 +223,6 @@ test("multipart streams one opaque reference file with normalized and billed sca
     [{ name: "input_reference", fileRef: file.ref, filename: file.filename, mimeType: file.mimeType }]
   );
   assert.deepEqual(plugin.extractUsage(ctx), { seconds: 9, resolution: "1080p" });
-  assert.throws(() => surfaces.multipart({ prompt: "p" }, base.model, [file, { ...file, ref: file.ref + "#1" }]), /Only one/);
-  assert.throws(() => surfaces.multipart({ prompt: "p", input_reference: image }, base.model, [file]), /Only one/);
   assert.throws(() => surfaces.multipart({ prompt: "p" }, base.model, [{ ...file, field: "wrong" }]), /Unexpected file field/);
   assert.throws(
     () => plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { kind: "multipart", fields: { prompt: ["p"], seconds: ["5", "6"] } } }),
@@ -161,30 +234,196 @@ test("multipart streams one opaque reference file with normalized and billed sca
   );
 });
 
-test("Responses extracts one image and text without dropping extra reference images silently", () => {
-  const intent = surfaces.responses({
-    input: [
-      {
-        role: "user",
-        content: [
-          { type: "input_text", text: "first" },
-          { type: "input_text", text: "second" },
-          { type: "input_image", image_url: image },
-        ],
-      },
-    ],
-    seconds: 7,
+test("legacy multipart with one input_reference URL still submits JSON", () => {
+  const intent = surfaces.multipart({ prompt: "p", input_reference: image });
+  const request = plugin.buildSubmitRequest({ ...base, requestBody: intent.requestBody, requestHeaders: multipartHeaders });
+  assert.equal(request.action, "image_to_video");
+  assert.equal(request.headers["Content-Type"], "application/json");
+  assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds: 5, size: "1280x720", input_reference: image });
+});
+
+test("multipart repeats reference text and file parts in order and preserves field names with brackets", () => {
+  const videoURLs = mediaURLs("video", 2);
+  const audioURLs = mediaURLs("audio", 2);
+  const fields = { "prompt": ["p"], "reference_videos": videoURLs, "audios[]": audioURLs, "image": [" "] };
+  const field = "images[]";
+  const files = ["one.png", "two.png"].map((filename, index) => ({
+    field,
+    ref: `request_file:${field}#${index}`,
+    filename,
+    mimeType: "image/png",
+  }));
+  const referenceParts = [...videoURLs.map((value) => ({ name: "reference_videos", value })), ...audioURLs.map((value) => ({ name: "audios[]", value }))];
+  for (const uploaded of [[], files]) {
+    const intent = plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { kind: "multipart", fields, files: uploaded } });
+    assert.equal(intent.action, "reference_to_video");
+    const request = plugin.buildSubmitRequest({ ...base, requestBody: intent.requestBody, requestHeaders: multipartHeaders, files: uploaded });
+    assert.equal(request.action, intent.action);
+    assert.equal(request.bodyType, "multipart");
+    assert.equal(request.headers["Content-Type"], undefined);
+    const fileParts = uploaded.map(({ ref, filename, mimeType }) => ({ name: field, fileRef: ref, filename, mimeType }));
+    const references = request.parts.filter(({ name }) => !["model", "prompt", "seconds", "size"].includes(name));
+    assert.deepEqual(references, [...referenceParts, ...fileParts]);
+  }
+});
+
+test("multipart rejects mixed sources, alias collisions and invalid files", () => {
+  const file = { field: "images[]", ref: "request_file:images[]", filename: "one.png", mimeType: "image/png" };
+  assert.throws(() => surfaces.multipart({ prompt: "p", [file.field]: image }, base.model, [file]), /mix.*URL.*files.*images/i);
+  assert.throws(() => surfaces.multipart({ prompt: "p", images: image }, base.model, [file]), /only one image reference field/i);
+  assert.throws(() => surfaces.multipart({ prompt: "p" }, base.model, [file, file]), /repeated file reference/i);
+  assert.throws(() => surfaces.multipart({ prompt: "p" }, base.model, [{ ...file, ref: "" }]), /invalid.*file reference/i);
+  assert.throws(() => surfaces.multipart({ prompt: "p" }, base.model, [{ ...file, size: 0 }]), /invalid file size/i);
+});
+
+test("OpenAI Video checks explicitly declared reference media types during submission", () => {
+  const model = "muse-video";
+  const file = { field: "input_reference", ref: "request_file:input_reference", filename: "one.png" };
+  for (const mimeType of ["audio/mpeg", "ViDeO/mp4; charset=utf-8"]) {
+    const files = [{ ...file, mimeType }];
+    const intent = surfaces.multipart({ prompt: "p" }, model, files);
+    assert.equal(intent.action, "image_to_video");
+    assert.throws(() => plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody, files }), /input_reference requires image references/);
+  }
+  for (const mimeType of [" IMAGE/PNG ", "application/octet-stream", undefined]) {
+    const files = [{ ...file, mimeType }];
+    const intent = surfaces.multipart({ prompt: "p" }, model, files);
+    const request = plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody, files });
+    assert.deepEqual(request.parts.at(-1), { name: file.field, fileRef: file.ref, filename: file.filename, mimeType });
+  }
+
+  const dataImage = "DA\nTA:Im\tage/PNG;base64,YQ==";
+  const dataVideo = "data:video/mp4;base64,Yg==";
+  const dataAudio = "da\rta:au\tdio/mpeg;base64,Yw==";
+  for (const [field, media, url, wrongMedia, wrongURL] of [
+    ["images[]", "image", dataImage, "audio", dataAudio],
+    ["reference_videos", "video", dataVideo, "image", dataImage],
+    ["audios", "audio", dataAudio, "video", dataVideo],
+  ]) {
+    const values = [url, "data:application/octet-stream;base64,YQ==", "data:,abc", "https://cdn.example/misleading.mp3"];
+    const intent = surfaces.video({ prompt: "p", [field]: values }, "happywan");
+    assert.deepEqual(plugin.buildSubmitRequest({ ...base, model: intent.model, requestBody: intent.requestBody }).body[field], values);
+    const invalid = surfaces.video({ prompt: "p", [field]: [url, wrongURL] }, "happywan");
+    assert.throws(() => plugin.buildSubmitRequest({ ...base, model: invalid.model, requestBody: invalid.requestBody }), {
+      message: `${field} requires ${media} references, but received ${wrongMedia} media.`,
+    });
+  }
+
+  const input = ["p", { type: "input_image", image_url: dataAudio }];
+  const intent = surfaces.responses({ input }, model);
+  assert.equal(intent.action, "image_to_video");
+  assert.throws(() => plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody }), {
+    message: "input_reference requires image references, but received audio media.",
   });
-  assert.deepEqual(intent.requestBody, { model: base.model, prompt: "first\nsecond", seconds: 7, size: "1280x720", input_reference: image });
-  assert.throws(() => surfaces.responses({ input: "p", images: [image, "https://cdn.example/second.png"] }), /Only one/);
-  assert.throws(() => surfaces.responses({ input: "p", images: "wrong" }), /images must be an array/);
+});
+
+test("OpenAI Video rejects malformed reference aliases and request payloads", () => {
+  assert.throws(() => surfaces.responses({ input: "p", image, images: [secondImage] }), /only one image reference field/i);
+  assert.throws(() => surfaces.responses({ input: "p", images: [image, {}] }), /non-empty URL/);
   assert.throws(() => surfaces.responses({ input: { text: "wrong" } }), /input must be a string or array/);
-  assert.throws(() => surfaces.responses({ input: "p", input_reference: [image] }), /non-empty URL/);
-  assert.throws(() => surfaces.video({ prompt: "p", input_reference: [image, image] }), /non-empty URL/);
-  assert.throws(() => surfaces.video({ prompt: "p", images: [image, image] }), /single input_reference/);
   assert.throws(() => surfaces.video({ prompt: "p", metadata: [] }), /metadata must be an object/);
   assert.throws(() => surfaces.video([]), /body must be an object/);
   assert.throws(() => surfaces.video({}), /prompt is required/);
+});
+
+test("Responses combines unique images into input_reference and forwards top-level video and audio fields", () => {
+  const reference_videos = mediaURLs("video", 2);
+  const [audios] = mediaURLs("audio", 1);
+  for (const field of ["input_reference", "images", "images[]", "reference_images"]) {
+    const intent = surfaces.responses({
+      input: ["p", { type: "input_image", image_url: image }],
+      [field]: [secondImage, image],
+      reference_videos,
+      audios,
+    });
+    assert.equal(intent.action, "reference_to_video");
+    const request = plugin.buildSubmitRequest({ ...base, requestBody: intent.requestBody });
+    assert.equal(request.action, intent.action);
+    assert.deepEqual(request.body, {
+      model: base.upstreamModel,
+      prompt: "p",
+      seconds: 5,
+      size: "1280x720",
+      input_reference: [secondImage, image],
+      reference_videos,
+      audios,
+    });
+  }
+});
+
+test("published reference count limits apply at submission and allow different media types together", () => {
+  for (const [model, images, videos, audios] of [
+    ["happywan", 50, 10, 10],
+    ["wan-3.0", 10, 5, 5],
+    ["seedance-2.0", 9, 3, 3],
+    ["seedance-2.0-mini", 9, 3, 3],
+    ["minimax-h3", 9, 3, 3],
+  ]) {
+    const limits = { images, videos, audios };
+    const fields = Object.fromEntries(Object.entries(limits).map(([field, count]) => [field, mediaURLs(field, count)]));
+    const intent = surfaces.video({ prompt: "p", ...fields }, model);
+    const ctx = { ...base, model, requestBody: intent.requestBody };
+    const request = plugin.buildSubmitRequest(ctx);
+    assert.equal(intent.action, "reference_to_video");
+    for (const [field, count] of Object.entries(limits)) {
+      assert.deepEqual(request.body[field], fields[field], model);
+      const excessive = surfaces.video({ prompt: "p", ...fields, [field]: mediaURLs(field, count + 1) }, model);
+      const message = new RegExp(`${model} supports at most ${count} reference ${field === "audios" ? "audio files" : field}`);
+      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: excessive.requestBody }), message);
+    }
+  }
+});
+
+test("reference counts remain open where the model or resolution has no published hard limit", () => {
+  const fields = { images: mediaURLs("image", 10), videos: mediaURLs("video", 4), audios: mediaURLs("audio", 4) };
+  for (const [model, size] of [
+    ["seedance-2.0-fast", "720p"],
+    ["seedance-2.5", "720p"],
+    ["minimax-h3", "1080p"],
+    ["minimax-h3", "1440p"],
+  ]) {
+    const intent = surfaces.video({ prompt: "p", ...fields, size }, model);
+    const { body } = plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody });
+    for (const [field, refs] of Object.entries(fields)) assert.deepEqual(body[field], refs, `${model} at ${size}`);
+  }
+});
+
+test("Muse requires one to nine images and rejects video and audio references at submission", () => {
+  const model = "muse-video";
+  const [video] = mediaURLs("video", 1);
+  const [audio] = mediaURLs("audio", 1);
+  for (const [fields, message] of [
+    [{}, /requires at least one reference image/],
+    [{ images: mediaURLs("image", 10) }, /supports at most 9 reference images/],
+    [{ input_reference: image, videos: [video] }, /does not support reference videos/],
+    [{ input_reference: image, audios: [audio] }, /does not support reference audio/],
+  ]) {
+    const intent = surfaces.video({ prompt: "p", ...fields }, model);
+    assert.throws(() => plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody }), message);
+  }
+  const files = Array.from({ length: 10 }, (_, index) => ({
+    field: "input_reference",
+    ref: `request_file:input_reference#${index}`,
+    filename: `reference-${index}.png`,
+    mimeType: "image/png",
+  }));
+  const submissionContext = (uploaded) => {
+    const intent = surfaces.multipart({ prompt: "p", size: "720x1280" }, model, uploaded);
+    return { ...base, model, requestBody: intent.requestBody, files: uploaded };
+  };
+  const allowed = files.slice(0, 9);
+  const request = plugin.buildSubmitRequest(submissionContext(allowed));
+  assert.equal(request.bodyType, "multipart");
+  assert.equal(
+    request.parts.some(({ name }) => name === "size"),
+    false
+  );
+  assert.deepEqual(
+    request.parts.filter(({ fileRef }) => fileRef).map(({ fileRef }) => fileRef),
+    allowed.map(({ ref }) => ref)
+  );
+  const excessive = submissionContext(files);
+  assert.throws(() => plugin.buildSubmitRequest(excessive), /supports at most 9 reference images/);
 });
 
 test("OpenAI Video uses the same submission and polling paths for vendor and new_api", () => {

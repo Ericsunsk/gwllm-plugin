@@ -2,6 +2,52 @@ export function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 
+export const REFERENCE_TYPES = {
+  input_reference: "image",
+  image: "image",
+  images: "image",
+  reference_images: "image",
+  videos: "video",
+  reference_videos: "video",
+  audios: "audio",
+  reference_audios: "audio",
+};
+
+export function referenceType(field) {
+  const name = field.endsWith("[]") ? field.slice(0, -2) : field;
+  if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
+}
+
+export function validateResponsesInput(req) {
+  if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
+  for (const field of ["images", "images[]"]) {
+    const value = req[field];
+    if (value === undefined || Array.isArray(value) || (typeof value === "string" && !value.trim())) continue;
+    throw new Error(field + " must be an array");
+  }
+}
+
+export function validateReferenceMediaType(field, mimeType) {
+  if (typeof mimeType !== "string") return;
+  const declaredType = /^(image|video|audio)\//i.exec(mimeType.trim())?.[1]?.toLowerCase();
+  const expectedType = referenceType(field);
+  if (declaredType && declaredType !== expectedType) {
+    throw new Error(field + " requires " + expectedType + " references, but received " + declaredType + " media.");
+  }
+}
+
+export function validateReferenceURLType(field, url) {
+  if (typeof url !== "string") return;
+  const slash = url.indexOf("/");
+  if (slash === -1) return;
+  // Only the scheme and MIME category matter. URL parsing removes ASCII tabs and newlines.
+  const prefix = url
+    .slice(0, slash + 1)
+    .trim()
+    .replace(/[\t\r\n]/g, "");
+  if (/^data:/i.test(prefix)) validateReferenceMediaType(field, prefix.slice(5));
+}
+
 export function responsesContent(input) {
   const texts = [];
   const images = [];

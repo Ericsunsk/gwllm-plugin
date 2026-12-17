@@ -62,6 +62,52 @@ function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 
+const REFERENCE_TYPES = {
+  input_reference: "image",
+  image: "image",
+  images: "image",
+  reference_images: "image",
+  videos: "video",
+  reference_videos: "video",
+  audios: "audio",
+  reference_audios: "audio",
+};
+
+function referenceType(field) {
+  const name = field.endsWith("[]") ? field.slice(0, -2) : field;
+  if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
+}
+
+function validateResponsesInput(req) {
+  if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
+  for (const field of ["images", "images[]"]) {
+    const value = req[field];
+    if (value === undefined || Array.isArray(value) || (typeof value === "string" && !value.trim())) continue;
+    throw new Error(field + " must be an array");
+  }
+}
+
+function validateReferenceMediaType(field, mimeType) {
+  if (typeof mimeType !== "string") return;
+  const declaredType = /^(image|video|audio)\//i.exec(mimeType.trim())?.[1]?.toLowerCase();
+  const expectedType = referenceType(field);
+  if (declaredType && declaredType !== expectedType) {
+    throw new Error(field + " requires " + expectedType + " references, but received " + declaredType + " media.");
+  }
+}
+
+function validateReferenceURLType(field, url) {
+  if (typeof url !== "string") return;
+  const slash = url.indexOf("/");
+  if (slash === -1) return;
+  // Only the scheme and MIME category matter. URL parsing removes ASCII tabs and newlines.
+  const prefix = url
+    .slice(0, slash + 1)
+    .trim()
+    .replace(/[\t\r\n]/g, "");
+  if (/^data:/i.test(prefix)) validateReferenceMediaType(field, prefix.slice(5));
+}
+
 function responsesContent(input) {
   const texts = [];
   const images = [];
@@ -363,7 +409,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.12",
+  version: "2.0.13",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -611,6 +657,7 @@ function videoRequest(body) {
   const references = req.input_reference ? [req.input_reference] : [];
   for (const file of body.files || []) {
     if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
+    validateReferenceMediaType(file.field, file.mimeType);
     references.push({ __fileRef: file.ref, encoding: "dataUrl", maxBytes: 20971520 });
   }
   if (references.length) req.input_reference = references;
@@ -621,10 +668,21 @@ function videoRequest(body) {
   return req;
 }
 
+function protocolSubmitIntent(req, model, upstreamModel) {
+  for (const [field, value] of Object.entries(req)) {
+    if (!referenceType(field) || field === "input_reference" || field === "image" || field === "images") continue;
+    if (value === undefined || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length)) continue;
+    throw new Error("Video Generation does not support " + field);
+  }
+  const intent = submitIntent(req, model, upstreamModel);
+  for (const image of intent.requestBody.images ?? []) validateReferenceURLType("images", image);
+  return intent;
+}
+
 export const protocols = {
   openai_video: {
     decodeRequest: function (ctx) {
-      return submitIntent(videoRequest(ctx.body), ctx.model, ctx.upstreamModel);
+      return protocolSubmitIntent(videoRequest(ctx.body), ctx.model, ctx.upstreamModel);
     },
     render: openaiVideoRenderer,
   },
@@ -634,8 +692,8 @@ export const protocols = {
       const req = plainObject(ctx.body.value);
       if (!req) throw new Error("request body must be an object");
       const model = selectPublicModel(ctx.model, req.model, resolveUpstreamModel(ctx.upstreamModel));
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-      return submitIntent(req, model, ctx.upstreamModel);
+      validateResponsesInput(req);
+      return protocolSubmitIntent(req, model, ctx.upstreamModel);
     },
     ...videoResponseRenderer({
       vendor: "video-generation",

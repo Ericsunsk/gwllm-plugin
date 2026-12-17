@@ -63,6 +63,52 @@ function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 
+const REFERENCE_TYPES = {
+  input_reference: "image",
+  image: "image",
+  images: "image",
+  reference_images: "image",
+  videos: "video",
+  reference_videos: "video",
+  audios: "audio",
+  reference_audios: "audio",
+};
+
+function referenceType(field) {
+  const name = field.endsWith("[]") ? field.slice(0, -2) : field;
+  if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
+}
+
+function validateResponsesInput(req) {
+  if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
+  for (const field of ["images", "images[]"]) {
+    const value = req[field];
+    if (value === undefined || Array.isArray(value) || (typeof value === "string" && !value.trim())) continue;
+    throw new Error(field + " must be an array");
+  }
+}
+
+function validateReferenceMediaType(field, mimeType) {
+  if (typeof mimeType !== "string") return;
+  const declaredType = /^(image|video|audio)\//i.exec(mimeType.trim())?.[1]?.toLowerCase();
+  const expectedType = referenceType(field);
+  if (declaredType && declaredType !== expectedType) {
+    throw new Error(field + " requires " + expectedType + " references, but received " + declaredType + " media.");
+  }
+}
+
+function validateReferenceURLType(field, url) {
+  if (typeof url !== "string") return;
+  const slash = url.indexOf("/");
+  if (slash === -1) return;
+  // Only the scheme and MIME category matter. URL parsing removes ASCII tabs and newlines.
+  const prefix = url
+    .slice(0, slash + 1)
+    .trim()
+    .replace(/[\t\r\n]/g, "");
+  if (/^data:/i.test(prefix)) validateReferenceMediaType(field, prefix.slice(5));
+}
+
 function responsesContent(input) {
   const texts = [];
   const images = [];
@@ -314,6 +360,18 @@ const PREVIEW_MODELS = [
 // END shared video definitions
 
 const DURATION = { default: 5, min: 1, max: 3600 };
+const SEEDANCE_REFERENCE_LIMITS = { image: 9, video: 3, audio: 3 };
+const SUBMIT_CAPABILITIES = {
+  "happywan": { seconds: [4, 45], references: { image: 50, video: 10, audio: 10 } },
+  "wan-3.0": { seconds: [4, 30], references: { image: 10, video: 5, audio: 5 } },
+  "seedance-2.0": { seconds: [4, 15], references: SEEDANCE_REFERENCE_LIMITS },
+  "seedance-2.0-fast": { seconds: [4, 15] },
+  "seedance-2.0-mini": { seconds: [4, 15], references: SEEDANCE_REFERENCE_LIMITS },
+  "seedance-2.5": { seconds: [4, 30] },
+  "muse-video": { seconds: [2, 10], references: { image: 9, video: 0, audio: 0 }, requiresImage: true },
+  "minimax-h3": { seconds: [5, 15], referencesByResolution: { "768p": { image: 9, video: 3, audio: 3 } } },
+};
+const REFERENCE_LABELS = { image: "images", video: "videos", audio: "audio files" };
 const UNSUPPORTED_PARAMETERS = ["n", "quality", "count", "batch_size"];
 const RESERVED_METADATA_KEYS = ["seconds", "duration", "size", "resolution", ...UNSUPPORTED_PARAMETERS];
 
@@ -322,7 +380,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.11",
+  version: "1.0.12",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -342,15 +400,23 @@ function text(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function videoSize(value) {
+function videoSize(value, field) {
   const size = parseVideoSize(value);
-  if (!size) throw new Error("Unsupported video size or resolution");
+  if (!size) {
+    throw new Error(
+      "Unsupported video size or resolution in " +
+        field +
+        ". Use a resolution label (" +
+        RESOLUTIONS.join(", ") +
+        ") or its pixel dimensions with x, for example 1280x720 or 720x1280. Available resolutions depend on the configured channel."
+    );
+  }
   return size;
 }
 
 function requestVideoSize(req, defaultResolution) {
-  const fromSize = req.size === undefined ? null : videoSize(req.size);
-  const fromResolution = req.resolution === undefined ? null : videoSize(req.resolution);
+  const fromSize = req.size === undefined ? null : videoSize(req.size, "size");
+  const fromResolution = req.resolution === undefined ? null : videoSize(req.resolution, "resolution");
   if (fromSize && fromResolution) {
     const conflict = fromSize.dimensions && fromResolution.dimensions && fromSize.dimensions !== fromResolution.dimensions;
     if (fromSize.resolution !== fromResolution.resolution || conflict) throw new Error("size and resolution must match");
@@ -374,6 +440,52 @@ function parseSeconds(value) {
   return seconds;
 }
 
+function referenceStrings(value, name) {
+  if (typeof value === "string") return text(value);
+  if (Array.isArray(value)) {
+    const urls = Array.from(value, text);
+    if (urls.every(Boolean)) return urls;
+  }
+  throw new Error(name + " must be a non-empty URL string or an array of non-empty URL strings");
+}
+
+function conflictingReferences(type, first, second) {
+  return new Error("Use only one " + type + " reference field: " + first + " or " + second);
+}
+
+function normalizeReferences(req, files) {
+  const fields = {};
+  const names = {};
+  const counts = { image: 0, video: 0, audio: 0 };
+  function countReferences(name, type, count) {
+    if (names[type] && names[type] !== name) throw conflictingReferences(type, names[type], name);
+    names[type] = name;
+    counts[type] += count;
+  }
+  for (const [name, value] of Object.entries(req)) {
+    const type = referenceType(name);
+    if (!type) continue;
+    const urls = referenceStrings(value, name);
+    if (!urls.length) continue;
+    fields[name] = urls;
+    countReferences(name, type, Array.isArray(urls) ? urls.length : 1);
+  }
+  const fileRefs = new Set();
+  for (const file of files) {
+    if (typeof file?.field !== "string") throw new Error("Invalid file reference");
+    const { field, ref, size } = file;
+    const type = referenceType(field);
+    if (!type) throw new Error("Unexpected file field: " + field);
+    if (!ref || text(ref) !== ref || fileRefs.has(ref)) throw new Error("Invalid or repeated file reference");
+    if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) throw new Error("Invalid file size in " + field);
+    // The host preserves each list separately and loses the order between URLs and files.
+    if (fields[field] !== undefined) throw new Error("Cannot mix URL strings and files in " + field);
+    fileRefs.add(ref);
+    countReferences(field, type, 1);
+  }
+  return { fields, counts };
+}
+
 function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
   if (!plainObject(req)) throw new Error("Request body must be an object");
   const canonical = canonicalModel(model);
@@ -385,16 +497,8 @@ function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
   if (!prompt) throw new Error("Video prompt is required");
   const seconds = requestSeconds(req);
   const output = requestVideoSize(req, VIDEO_MODELS[canonical].defaultResolution);
-  const uploaded = files || [];
-  for (const file of uploaded) {
-    if (file.field !== "input_reference") throw new Error("Unexpected file field: " + file.field);
-  }
-  if (uploaded.length > 1 || (uploaded.length && req.input_reference !== undefined)) throw new Error("Only one input_reference is supported");
-  const body = { model: canonical, prompt, seconds, size: output.size };
-  if (req.input_reference !== undefined) {
-    body.input_reference = text(req.input_reference);
-    if (!body.input_reference) throw new Error("input_reference must be a non-empty URL string");
-  }
+  const references = normalizeReferences(req, files ?? []);
+  const body = { model: canonical, prompt, seconds, size: output.size, ...references.fields };
   if (req.metadata !== undefined) {
     if (!plainObject(req.metadata)) throw new Error("metadata must be an object");
     // Metadata is descriptive, never an alternative source of generation parameters.
@@ -403,27 +507,65 @@ function normalizeRequest({ requestBody: req, model, upstreamModel, files }) {
     }
     body.metadata = req.metadata;
   }
+  let action = "text_to_video";
+  if (references.counts.video || references.counts.audio) action = "reference_to_video";
+  else if (references.counts.image) action = "image_to_video";
   const intent = {
     kind: "submit",
     model: canonical,
     modelVariant: output.resolution,
-    action: uploaded.length || body.input_reference ? "image_to_video" : "text_to_video",
+    action,
     requestBody: body,
   };
-  return { intent, upstreamModel: resolveUpstreamModel(upstreamModel, canonical) };
+  return { intent, references, upstreamModel: resolveUpstreamModel(upstreamModel, canonical) };
+}
+
+function validateSubmitCapabilities({ model, modelVariant, requestBody }, counts) {
+  const capabilities = SUBMIT_CAPABILITIES[model];
+  if (!capabilities) return;
+  const [min, max] = capabilities.seconds;
+  if (requestBody.seconds < min || requestBody.seconds > max) {
+    throw new Error(model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration.");
+  }
+  const variantLimits = capabilities.referencesByResolution?.[modelVariant];
+  const limits = variantLimits ?? capabilities.references;
+  for (const [type, limit] of Object.entries(limits ?? {})) {
+    if (counts[type] <= limit) continue;
+    const media = "reference " + REFERENCE_LABELS[type];
+    if (limit === 0) throw new Error(model + " does not support " + media + ".");
+    const variant = variantLimits ? " at " + modelVariant : "";
+    throw new Error(model + " supports at most " + limit + " " + media + variant + ".");
+  }
+  if (capabilities.requiresImage && !counts.image) throw new Error(model + " requires at least one reference image.");
 }
 
 export function buildSubmitRequest(ctx) {
-  const { intent, upstreamModel } = normalizeRequest(ctx);
+  const { intent, references, upstreamModel } = normalizeRequest(ctx);
+  validateSubmitCapabilities(intent, references.counts);
+  let formReferences = false;
+  for (const [field, urls] of Object.entries(references.fields)) {
+    const isArray = Array.isArray(urls);
+    for (const url of isArray ? urls : [urls]) validateReferenceURLType(field, url);
+    if (field !== "input_reference" || isArray) formReferences = true;
+  }
+  const files = ctx.files ?? [];
+  for (const file of files) validateReferenceMediaType(file.field, file.mimeType);
   const body = Object.assign({}, intent.requestBody, { model: upstreamModel });
   if (VIDEO_MODELS[intent.model].omitUpstreamSize) delete body.size;
   const headers = { Authorization: "Bearer " + ctx.apiKey, Accept: "application/json" };
   const request = { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, action: intent.action };
-  if (ctx.files?.length) {
+  const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
+  // A legacy form with one input_reference URL has always submitted JSON.
+  if (files.length || (clientMultipart && formReferences)) {
     const parts = [];
-    for (const [name, value] of Object.entries(body)) parts.push({ name, value: name === "metadata" ? JSON.stringify(value) : value });
-    const file = ctx.files[0];
-    parts.push({ name: "input_reference", fileRef: file.ref, filename: file.filename, mimeType: file.mimeType });
+    for (const [name, value] of Object.entries(body)) {
+      for (const entry of Array.isArray(value) ? value : [value]) {
+        parts.push({ name, value: name === "metadata" ? JSON.stringify(entry) : entry });
+      }
+    }
+    for (const file of files) {
+      parts.push({ name: file.field, fileRef: file.ref, filename: file.filename, mimeType: file.mimeType });
+    }
     return { ...request, bodyType: "multipart", parts };
   }
   headers["Content-Type"] = "application/json";
@@ -498,10 +640,10 @@ export const buildContentRequest = videoContentRequest;
 function videoRequest(body) {
   if (!body || (body.kind !== "json" && body.kind !== "multipart")) throw new Error("JSON or multipart body required");
   if (body.kind === "json") return body.value;
-  const req = {};
+  const req = Object.create(null);
   for (const [name, values] of Object.entries(body.fields || {})) {
-    if (values.length !== 1) throw new Error(name + " must be provided once");
-    req[name] = values[0];
+    if (values.length !== 1 && !referenceType(name)) throw new Error(name + " must be provided once");
+    req[name] = values.length === 1 ? values[0] : values;
   }
   if (req.metadata !== undefined) req.metadata = multipartMetadata(req.metadata);
   return req;
@@ -509,18 +651,27 @@ function videoRequest(body) {
 
 function responsesRequest(req) {
   if (!plainObject(req)) throw new Error("Request body must be an object");
-  if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-  if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
+  validateResponsesInput(req);
   const content = responsesContent(req.input);
-  const references = [req.input_reference, req.image]
-    .concat(req.images || [])
-    .filter((value) => value !== undefined)
-    .map(text);
-  if (content.hasInvalidImage || references.includes("")) throw new Error("Reference images must be non-empty URL strings");
-  const images = references.concat(content.images);
-  if (images.some((image) => image !== images[0])) throw new Error("Only one input_reference is supported");
+  if (content.hasInvalidImage) throw new Error("Reference images must be non-empty URL strings");
   const normalized = { ...req, prompt: content.prompt || req.prompt };
-  if (images.length) normalized.input_reference = images[0];
+  let source;
+  let topLevelImages = [];
+  for (const [field, rawValue] of Object.entries(req)) {
+    if (referenceType(field) !== "image") continue;
+    delete normalized[field];
+    const value = referenceStrings(rawValue, field);
+    if (!value.length) continue;
+    const images = [...new Set(Array.isArray(value) ? value : [value])];
+    if (source && (images.length !== topLevelImages.length || images.some((image, index) => image !== topLevelImages[index]))) {
+      throw conflictingReferences("image", source, field);
+    }
+    source ??= field;
+    topLevelImages = images;
+  }
+  const images = [...new Set([...topLevelImages, ...content.images])];
+  if (images.length === 1) normalized.input_reference = images[0];
+  else if (images.length > 1) normalized.input_reference = images;
   return normalized;
 }
 
@@ -528,8 +679,6 @@ export const protocols = {
   openai_video: {
     decodeRequest: function ({ body, model, upstreamModel }) {
       const requestBody = videoRequest(body);
-      if (plainObject(requestBody) && (requestBody.image !== undefined || requestBody.images !== undefined))
-        throw new Error("Use a single input_reference for OpenAI Video");
       const files = body.kind === "multipart" ? body.files : undefined;
       return normalizeRequest({ requestBody, model, upstreamModel, files }).intent;
     },

@@ -22,13 +22,26 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 ## OpenAI Video
 
-`openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询。下载时按需解析重定向，回退路径为 `GET/HEAD /v1/videos/:id/content`。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。JSON 和 multipart 图片上传使用同一请求校验。上游为厂商或另一 New API 网关时均使用这些标准接口。`/v1/videos/generations/:model` 是 `video-generation` 的提交接口。
+`openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询。下载时按需解析重定向，回退路径为 `GET/HEAD /v1/videos/:id/content`。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。上游为厂商或另一 New API 网关时均使用这些标准接口。`/v1/videos/generations/:model` 是 `video-generation` 的提交接口。
 
 `openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
-当前策略为缺省 5 秒、允许整数 1–3600 秒，实际可用时长由供应商决定。`seconds` 和别名 `duration` 双写必须相同。`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，两个明确尺寸方向冲突时，请求会被拒绝。
+`seconds` 缺省为 5，和别名 `duration` 双写时必须相同。时长必须是 1–3600 的整数，并在提交构建时（预扣前）校验下表已公开的模型范围和参考素材限制。`happywan-prime` 和 `veo-3.1` 沿用 1–3600 秒校验，实际可用时长由供应商决定。
 
-`muse-video` 的分辨率用于站内路由和计费，实际输出尺寸由上游决定。其他模型按明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
+| 模型                | 时长（秒） | 提交时校验的参考素材数量                 |
+| ------------------- | ---------- | ---------------------------------------- |
+| `happywan`          | 4–45       | 最多 50 张图、10 个视频、10 个音频       |
+| `wan-3.0`           | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
+| `seedance-2.0`      | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
+| `seedance-2.0-fast` | 4–15       | 以供应商限制为准                         |
+| `seedance-2.0-mini` | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
+| `seedance-2.5`      | 4–30       | 支持图、视频、音频，数量以供应商限制为准 |
+| `muse-video`        | 2–10       | 仅接受 1–9 张图                          |
+| `minimax-h3`        | 5–15       | `768p` 最多 9 张图、3 个视频、3 个音频   |
+
+`minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项，插件仅对 `768p` 执行参考素材数量校验。
+
+`size` 和 `resolution` 均接受分辨率名或表内尺寸的横竖两种方向。两者同时提供时必须属于同一档位，两个明确尺寸方向冲突时，请求会被拒绝。实际可用档位取决于渠道映射。`muse-video` 的分辨率用于路由和计费，出站请求省略 `size`，实际输出尺寸由上游决定。其他模型按明确的像素尺寸决定方向。例如，`size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。缺省或仅给分辨率名时，出站使用下表的横向尺寸。
 
 | 分辨率 | 默认出站尺寸 |
 | ------ | ------------ |
@@ -39,14 +52,76 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 | 1440p  | 2560x1440    |
 | 4k     | 3840x2160    |
 
-请求要求文本提示词，可附带一个 `input_reference` URL 或一个同名上传文件；多图明确拒绝。Responses 输入支持文本和一张参考图。`metadata` 仅透传描述信息，不合并生成参数；其中的 `seconds`、`duration`、`size`、`resolution`、`n`、`quality`、`count`、`batch_size` 会被拒绝。顶层 `n`、`quality`、`count`、`batch_size` 亦不支持。其他未知顶层字段不向上游转发。
+### 参考素材
 
-这些模型、时长和尺寸是本插件的可编辑配置，需目标供应商实际支持 OpenAI Videos 请求、任务对象及内容下载契约；尚未完成真实供应商端到端验证。官方 Sora 插件仍由主项目维护，本插件不包含 Sora 模型或其专用限制。
+请求须包含文本提示词，图、视频和音频可组合提交。下表字段可加一层 `[]` 后缀。空白字符串和空数组视为缺省，数组元素须为非空 URL 字符串。
+
+| 类型 | 字段                                                     |
+| ---- | -------------------------------------------------------- |
+| 图片 | `input_reference`、`image`、`images`、`reference_images` |
+| 视频 | `videos`、`reference_videos`                             |
+| 音频 | `audios`、`reference_audios`                             |
+
+`POST /v1/videos` 每类素材只接受一个非空字段。JSON 请求保留字段名和 `[]` 写法、单个 URL 或数组的形态以及数组顺序。
+
+```json
+{
+  "model": "happywan",
+  "prompt": "沿海岸推进镜头",
+  "seconds": 8,
+  "size": "720p",
+  "images": ["https://media.example/first.png", "https://media.example/second.png"],
+  "reference_videos": ["https://media.example/clip.mp4"],
+  "reference_audios": ["https://media.example/audio.wav"]
+}
+```
+
+multipart 表单用同名部件发送多个 URL 或上传多份文件，出站保留字段名和 `[]` 写法。同一字段只接受一种来源。宿主每个 multipart 请求最多接受 32 个上传文件，JSON URL 数组仍受请求体和模型限制。仅传一个 `input_reference` URL 的旧表单继续以 JSON 出站。
+
+```sh
+curl https://gateway.example/v1/videos \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" \
+  -F 'model=happywan' \
+  -F 'prompt=沿海岸推进镜头' \
+  -F 'images[]=@first.png' \
+  -F 'images[]=@second.png' \
+  -F 'reference_videos=https://media.example/first.mp4' \
+  -F 'reference_videos=https://media.example/second.mp4'
+```
+
+`POST /v1/responses` 从顶层字段和 `input` 依次读取图片，按首次出现顺序去重。顶层 `images` 和 `images[]` 须使用 URL 数组。多个非空顶层图片字段须给出相同的有序列表。出站时一张图使用 `input_reference` 字符串，多张使用数组。参考视频和音频沿用表中的顶层字段，每类只接受一个非空字段。
+
+```json
+{
+  "model": "happywan",
+  "images": ["https://media.example/first.png"],
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        { "type": "input_text", "text": "沿海岸推进镜头" },
+        { "type": "input_image", "image_url": "https://media.example/second.png" }
+      ]
+    }
+  ],
+  "videos": ["https://media.example/clip.mp4"]
+}
+```
+
+`metadata` 仅透传描述信息，其中的 `seconds`、`duration`、`size`、`resolution`、`n`、`quality`、`count`、`batch_size` 会被拒绝。顶层 `n`、`quality`、`count`、`batch_size` 亦不支持。其他未知顶层字段不向上游转发。
+
+上传文件和 `data:` URL 声明的 `image/*`、`video/*` 或 `audio/*` 必须与参考字段匹配。缺省 MIME、通用 MIME（如 `application/octet-stream`）和普通 URL 可正常提交。
+
+上游须支持所用的参考字段和请求格式，以及 OpenAI Videos 任务对象和内容下载契约。真实供应商端到端支持仍待验证。
 
 ## 发布状态
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.12` 支持多图、视频和音频参考素材，在预扣前校验模型的时长和参考数量限制，以及素材声明的 MIME 类型。无效分辨率的错误包含格式示例。
+
+`video-generation@2.0.13` 在 OpenAI Videos 和 Responses 接口收到无法转发的已知参考字段时退出选路，并校验参考图声明的 MIME 类型。两款插件的 Responses 接口均要求非空 `images` 和 `images[]` 使用数组。
 
 `openai-video@1.0.11` 和 `video-generation@2.0.12` 在轮询确认任务完成时尝试匿名解析视频下载重定向。允许复用且不带查询参数的直链保存在私有任务状态中，供 GET 和 HEAD 下载复用。声明有效期时，按 `s-maxage`、`max-age`、`Expires` 的顺序取有效期，并结合 `Age` 和 `Date` 计算剩余时间。普通重定向没有声明有效期时默认复用 30 分钟。缺少可复用状态或直链已过期时，在下载时按需解析。解析失败时沿用鉴权下载路径。
 

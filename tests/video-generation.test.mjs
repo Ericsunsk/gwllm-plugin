@@ -36,7 +36,7 @@ for (const [name, decode] of Object.entries(surfaces)) {
 }
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.12");
+  assert.equal(plugin.meta.version, "2.0.13");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -53,6 +53,52 @@ test("model profiles normalize Seedance variants and enforce fixed duration and 
   }
   assert.throws(() => surfaces.video({ prompt: "p", seconds: 6 }, "seedance-2.5"), /duration must be 5/);
   assert.throws(() => surfaces.video({ prompt: "p", size: "1080p", quality: "720p" }, "veo-3.1"), /resolution must match quality/);
+});
+
+test("shared protocols reject populated reference fields that Video Generation cannot forward", () => {
+  const legacyFields = ["input_reference", "image", "images"];
+  const extensionFields = ["reference_images", "videos", "reference_videos", "audios", "reference_audios"];
+  const bracketedFields = [...legacyFields, ...extensionFields].map((field) => field + "[]");
+  const unsupportedFields = [...extensionFields, ...bracketedFields];
+  const model = "happywan";
+  const prompt = { prompt: "p" };
+  for (const decode of [surfaces.video, surfaces.responses]) {
+    for (const field of unsupportedFields) {
+      assert.throws(() => decode({ ...prompt, [field]: [image] }, model), { message: "Video Generation does not support " + field });
+    }
+    for (const empty of ["", " \t ", []]) {
+      const emptyReferences = Object.fromEntries(unsupportedFields.map((field) => [field, empty]));
+      assert.equal(decode({ ...prompt, ...emptyReferences, unrelated: image }, model).action, "text_to_video");
+    }
+    for (const field of ["input_reference", "image"]) {
+      assert.deepEqual(decode({ ...prompt, [field]: image }, model).requestBody.images, [image]);
+    }
+  }
+  assert.throws(() => surfaces.multipart({ ...prompt, "images[]": image }, model), { message: "Video Generation does not support images[]" });
+  assert.deepEqual(surfaces.native({ ...prompt, reference_videos: [image] }, model), surfaces.native(prompt, model));
+  assert.deepEqual(surfaces.native({ prompt: "p", images: image }, model).requestBody.images, [image]);
+});
+
+test("Video Generation shared protocols reject images declared as other media", () => {
+  const model = "happywan";
+  const dataImage = "data:image/png;base64,YQ==";
+  const dataAudio = "DATA:Au\tdio/MPEG;base64,Yg==";
+  const dataVideo = "data:video/mp4;base64,Yw==";
+  for (const decode of [surfaces.video, surfaces.responses]) {
+    for (const field of ["input_reference", "image", "images"]) {
+      assert.throws(() => decode({ prompt: "p", [field]: [dataImage, dataAudio] }, model), /requires image references, but received audio media/);
+    }
+    const images = [dataImage, "data:application/octet-stream;base64,YQ==", "data:,abc", "https://cdn.example/misleading.mp4"];
+    assert.deepEqual(decode({ prompt: "p", images }, model).requestBody.images, images);
+  }
+  const input = ["p", { type: "input_image", image_url: dataVideo }];
+  assert.throws(() => surfaces.responses({ input }, model), /requires image references, but received video media/);
+  const file = { field: "input_reference", ref: "request_file:input_reference", filename: "one.png" };
+  assert.throws(() => surfaces.multipart({ prompt: "p" }, model, [{ ...file, mimeType: "audio/mpeg" }]), /input_reference requires image references/);
+  for (const mimeType of ["image/png", "application/octet-stream", undefined]) {
+    assert.equal(surfaces.multipart({ prompt: "p" }, model, [{ ...file, mimeType }]).action, "image_to_video");
+  }
+  assert.deepEqual(surfaces.native({ input, images: [dataAudio] }, model).requestBody.images, [dataAudio, dataVideo]);
 });
 
 test("Wan, HappyWan and Muse Video use resolution-only billing across native and host protocols", () => {

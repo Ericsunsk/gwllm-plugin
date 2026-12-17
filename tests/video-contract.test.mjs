@@ -106,33 +106,59 @@ for (const key of keys) {
     }
   });
 
-  test(`${key} preserves Responses prompt priority and image limits for mixed input`, () => {
+  test(`${key} requires arrays for non-empty Responses images and images[]`, () => {
+    const model = "happywan";
+    const image = "https://cdn.example/ref.jpg";
+    const normalizedField = isOpenAI ? "input_reference" : "images";
+    for (const field of ["images", "images[]"]) {
+      for (const value of [image, null]) {
+        assert.throws(() => surfaces.responses({ input: "p", [field]: value }, model), { message: field + " must be an array" });
+      }
+      for (const value of ["", " \t ", []]) {
+        const intent = surfaces.responses({ input: "p", [field]: value }, model);
+        assert.equal(intent.action, "text_to_video");
+        assert.equal(Object.hasOwn(intent.requestBody, normalizedField), false);
+      }
+    }
+    const responses = surfaces.responses({ input: "p", images: [image] }, model);
+    const video = surfaces.video({ prompt: "p", images: image }, model);
+    assert.equal(responses.action, "image_to_video");
+    assert.equal(video.action, "image_to_video");
+    const normalized = isOpenAI ? image : [image];
+    assert.deepEqual(responses.requestBody[normalizedField], normalized);
+    assert.deepEqual(video.requestBody.images, normalized);
+  });
+
+  test(`${key} preserves Responses prompt priority and deduplicates image input forms`, () => {
     const image = "https://cdn.example/first.jpg";
     const second = "https://cdn.example/second.jpg";
     const value = {
       prompt: "explicit",
       input_reference: image,
+      image,
+      images: [image],
+      seconds: 7,
       input: [
         "first",
         {
+          role: "user",
           content: [
             { type: "input_text", text: "second" },
             { type: "image_url", image_url: { url: image } },
+            { type: "input_image", image_url: image },
           ],
         },
       ],
     };
-    const decode = () => surfaces.responses(value, "happywan").requestBody;
-    const body = decode();
-    value.input.push({ type: "input_image", image_url: second });
+    const body = surfaces.responses(value, "happywan").requestBody;
+    const multiImage = surfaces.responses({ ...value, input: [...value.input, { type: "input_image", image_url: second }] }, "happywan").requestBody;
     if (isOpenAI) {
-      assert.equal(body.prompt, "first\nsecond");
-      assert.equal(body.input_reference, image);
-      assert.throws(decode, /Only one/);
+      assert.deepEqual(body, { model: "happywan", prompt: "first\nsecond", seconds: 7, size: "1280x720", input_reference: image });
+      assert.deepEqual(multiImage.input_reference, [image, second]);
     } else {
       assert.equal(body.prompt, "explicit");
       assert.deepEqual(body.images, [image]);
-      assert.deepEqual(decode().images, [image, second]);
+      assert.deepEqual(multiImage.images, [image, second]);
     }
   });
 
@@ -499,7 +525,7 @@ for (const key of keys) {
     test(`${meta.key} ${name} defaults agree with usage examples`, () => {
       for (const model of models) {
         const value = { prompt: "p" };
-        if (model === "minimax-h3" && !isOpenAI) value.input_reference = "https://cdn.example/ref.jpg";
+        if ((model === "minimax-h3" && !isOpenAI) || (model === "muse-video" && isOpenAI)) value.input_reference = "https://cdn.example/ref.jpg";
         const intent = decode(value, model);
         const ctx = { ...upstream, model, requestBody: intent.requestBody };
         const profile = meta.usageProfiles.find((entry) => entry.models.includes(model));
