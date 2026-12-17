@@ -487,7 +487,7 @@ for (const key of keys) {
   });
 
   test(`${meta.key} groups applicable channel options and valid limits by public model`, () => {
-    const durationFields = ["durationField", "minSeconds", "maxSeconds"];
+    const durationLimits = ["minSeconds", "maxSeconds"];
     const sharedFields = ["sizeMode", "imageField", "maxImages"];
     if (isOpenAI) sharedFields.push("videoField", "audioField", "maxVideos", "maxAudios");
     assert.deepEqual(Object.keys(meta.channelConfig.properties), ["models"]);
@@ -496,13 +496,21 @@ for (const key of keys) {
     const requiresImage = isOpenAI ? "muse-video" : "minimax-h3";
     for (const [model, { properties }] of Object.entries(settings)) {
       const hasDuration = isOpenAI || model === "minimax-h3" || model.startsWith("seedance-");
-      assert.deepEqual(Object.keys(properties).sort(), sharedFields.concat(hasDuration ? durationFields : []).sort(), model);
+      assert.deepEqual(Object.keys(properties).sort(), sharedFields.concat(hasDuration ? ["durationField", ...durationLimits] : []).sort(), model);
       assert.equal(properties.maxImages.minimum, Number(model === requiresImage), model);
+      if (hasDuration) {
+        for (const field of durationLimits) {
+          const { type, minimum, maximum } = properties[field];
+          assert.deepEqual({ type, minimum, maximum }, { type: "integer", minimum: 1, maximum: 3600 }, `${model}.${field}`);
+        }
+      }
     }
-    const ranges = isOpenAI ? { "muse-video": [2, 10], "veo-3.1": [1, 3600] } : { "minimax-h3": [5, 15], "seedance-2.0": [5, 5] };
-    for (const [model, range] of Object.entries(ranges)) {
-      const { minSeconds, maxSeconds } = settings[model].properties;
-      assert.deepEqual([maxSeconds.minimum, minSeconds.maximum], range, model);
+    if (isOpenAI) {
+      const { maxVideos, maxAudios } = settings[requiresImage].properties;
+      for (const field of [maxVideos, maxAudios]) {
+        assert.equal(field.minimum, 0);
+        assert.ok(field.maximum >= 1);
+      }
     }
   });
 

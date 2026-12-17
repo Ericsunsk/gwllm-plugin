@@ -26,9 +26,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
-`seconds` 缺省为 5，和别名 `duration` 双写时必须相同。时长必须是 1–3600 的整数，并在提交构建时（预扣前）校验下表已公开的模型范围和参考素材限制。`happywan-prime` 和 `veo-3.1` 沿用 1–3600 秒校验，实际可用时长由供应商决定。
+`seconds` 缺省为 5，和别名 `duration` 双写时必须相同。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。 [渠道配置](#按渠道配置上游视频参数)
 
-| 模型                | 时长（秒） | 提交时校验的参考素材数量                 |
+| 模型                | 时长（秒） | 默认参考素材限制                         |
 | ------------------- | ---------- | ---------------------------------------- |
 | `happywan`          | 4–45       | 最多 50 张图、10 个视频、10 个音频       |
 | `wan-3.0`           | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
@@ -39,7 +39,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 | `muse-video`        | 2–10       | 仅接受 1–9 张图                          |
 | `minimax-h3`        | 5–15       | `768p` 最多 9 张图、3 个视频、3 个音频   |
 
-`minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项，插件仅对 `768p` 执行参考素材数量校验。
+`minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项。插件只在 `768p` 设置默认数量上限。
 
 `size` 和 `resolution` 均接受分辨率名或表内的横竖尺寸。两者同时提供时必须属于同一档位，明确尺寸的方向也必须一致。实际可用档位取决于渠道映射。`muse-video` 默认省略出站 `size`，所选档位用于路由和计费。其他模型默认保留明确的像素尺寸，例如 `size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。省略尺寸或仅给分辨率名时，使用下表的横向尺寸。
 
@@ -116,41 +116,48 @@ curl https://gateway.example/v1/videos \
 
 ## 按渠道配置上游视频参数
 
-在 type-61 任务插件渠道的「插件配置」中，以小写公开模型 ID 为键配置 `models`。需要支持 `DriverContext.config` 的网关，配置适用于该渠道执行的 Videos、Responses 和 `video-generation` 原生提交。type-60 New API 渠道和未配置的模型使用默认行为。
+在支持 `DriverContext.config` 的网关中，打开 type-61 任务插件渠道的「插件配置」，以小写公开模型 ID 为键填写 `models`。配置适用于该渠道的 Videos、Responses 和 `video-generation` 原生提交。type-60 New API 渠道和未配置的模型使用默认值。
 
-以下配置让 `openai-video` 的 Muse Video 渠道发送像素尺寸、`duration` 和 `images`，并限制为最多五张参考图。
+下例将 `openai-video` 渠道的 `wan-3.0` 改为最多 15 张参考图、3 个参考视频、5–60 秒，并禁用参考音频。
 
 ```json
 {
   "models": {
-    "muse-video": {
-      "sizeMode": "pixels",
-      "durationField": "duration",
-      "imageField": "images",
-      "maxImages": 5
+    "wan-3.0": {
+      "maxImages": 15,
+      "maxVideos": 3,
+      "maxAudios": 0,
+      "minSeconds": 5,
+      "maxSeconds": 60
     }
   }
 }
 ```
+
+只提高参考视频上限时，填写 `{"models":{"wan-3.0":{"maxVideos":6}}}`。省略的设置沿用模型在所选分辨率的默认值。
 
 | 配置项                                   | 值和出站效果                                                                                 |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `sizeMode`                               | `omit` 省略 `size`，`pixels` 保留明确的横竖尺寸或使用档位的横向尺寸，`resolution` 发送档位名 |
 | `durationField`                          | 用 `seconds` 或 `duration` 提交已校验的秒数                                                  |
 | `imageField`、`videoField`、`audioField` | 选择参考素材表中对应类型的字段名，可加一层 `[]`                                              |
-| `maxImages`、`maxVideos`、`maxAudios`    | 对应素材类型的数量上限，`0` 禁用可选素材，必需参考图的模型至少填 `1`                         |
-| `minSeconds`、`maxSeconds`               | 用正整数秒收紧模型时长范围，缺省时长仍由模型决定                                             |
+| `maxImages`、`maxVideos`、`maxAudios`    | 逐项放宽或收紧数量上限，适用于所有档位的 JSON 和 multipart 请求。`0` 禁用可选素材            |
+| `minSeconds`、`maxSeconds`               | 逐项放宽或收紧时长端点，取值为 1–3600 的整数                                                 |
 
-素材字段改名适用于 JSON 键和 multipart 部件名，保留插件默认的标量、数组和文件形态及素材顺序。`video-generation` 支持参考图配置，时长配置限于 H3 和 Seedance 系列。网关保存时校验模型 ID、字段名和单项限制。
+素材字段改名保留标量、数组、文件和顺序。`openai-video` 可用正数上限开启协议支持的素材，例如为支持参考视频的 Muse Video 上游设置 `maxVideos: 1`。`video-generation` 的素材配置限于参考图，时长配置限于 H3 和 Seedance 系列。`openai-video` 的 Muse Video 和 `video-generation` 的 H3 至少需要一张参考图，`maxImages` 最小为 `1`。
 
-网关选中渠道后检查时长区间和素材数量。请求超限或区间无可用时长时，在预扣前返回 HTTP 400，当前请求结束。档位映射、计费用量和完成结算沿用各插件规则。
+`video-generation` 的 Seedance 系列默认只接受 5 秒。若渠道接受 6–10 秒，须同时设置 `minSeconds: 6` 和 `maxSeconds: 10`。省略请求时长时，计秒模型仍用 5 秒，渠道区间排除 5 秒时须明确指定时长。
+
+网关在保存时校验模型 ID、字段名和单项取值。选中渠道后，请求超限或时长区间无效会直接返回 HTTP 400，结束本次请求，且发生在预扣和出站前。
+
+预扣按实际发送的时长计算。`openai-video` 按上游报告的 `(0, 3600]` 秒结算，接受正小数。`video-generation` 采用提交时有效区间内的整数秒，旧任务没有区间快照时使用模型默认区间。缺少有效报告时保留预扣秒数。
 
 ## 发布状态
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
-`openai-video@1.0.13` 和 `video-generation@2.0.14` 支持按渠道和公开模型改写出站字段并收紧时长和素材数量。 [渠道配置](#按渠道配置上游视频参数)
+`openai-video@1.0.13` 和 `video-generation@2.0.14` 支持按渠道和公开模型改写出站字段、分别放宽或收紧时长端点和素材数量上限。 [渠道配置](#按渠道配置上游视频参数)
 
 `openai-video@1.0.12` 支持多图、视频和音频参考素材，在预扣前校验模型的时长和参考数量限制，以及素材声明的 MIME 类型。无效分辨率的错误包含格式示例。
 

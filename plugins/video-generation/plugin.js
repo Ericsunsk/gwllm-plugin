@@ -79,6 +79,18 @@ function referenceType(field) {
 }
 
 const VIDEO_DURATION_FIELDS = ["seconds", "duration"];
+const VIDEO_DURATION_BOUNDS = [1, 3600];
+
+function videoSecondsInRange(seconds, [min, max] = VIDEO_DURATION_BOUNDS) {
+  return Number.isInteger(seconds) && seconds >= min && seconds <= max;
+}
+
+function parseVideoSeconds(value) {
+  const seconds = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  const [min, max] = VIDEO_DURATION_BOUNDS;
+  if (!videoSecondsInRange(seconds)) throw new Error("Video duration must be an integer between " + min + " and " + max + " seconds");
+  return seconds;
+}
 
 function videoChannelConfig(models, { imageOnly = false, capabilities }) {
   function referenceField(type, title) {
@@ -87,7 +99,8 @@ function videoChannelConfig(models, { imageOnly = false, capabilities }) {
   }
 
   const count = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
-  const duration = { ...count, minimum: 1 };
+  const [minimum, maximum] = VIDEO_DURATION_BOUNDS;
+  const duration = { type: "integer", minimum, maximum };
   const sizeMode = { type: "string", title: { en: "Upstream size", zh: "上游尺寸" }, enum: ["omit", "pixels", "resolution"] };
   const imageField = referenceField("image", { en: "Upstream reference image field", zh: "上游参考图字段" });
   const otherMedia = {
@@ -106,10 +119,9 @@ function videoChannelConfig(models, { imageOnly = false, capabilities }) {
       ...(!imageOnly ? otherMedia : {}),
     };
     if (seconds) {
-      const [min, max] = seconds;
       properties.durationField = { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: VIDEO_DURATION_FIELDS };
-      properties.minSeconds = { ...duration, title: { en: "Minimum duration (seconds)", zh: "最短时长（秒）" }, maximum: max };
-      properties.maxSeconds = { ...duration, title: { en: "Maximum duration (seconds)", zh: "最长时长（秒）" }, minimum: min };
+      properties.minSeconds = { ...duration, title: { en: "Minimum duration (seconds)", zh: "最短时长（秒）" } };
+      properties.maxSeconds = { ...duration, title: { en: "Maximum duration (seconds)", zh: "最长时长（秒）" } };
     }
     modelProperties[model] = { type: "object", title: model, properties };
   }
@@ -132,23 +144,38 @@ function videoChannelConfig(models, { imageOnly = false, capabilities }) {
   };
 }
 
-function videoChannelOptions(config, model, durationRange, { seconds, counts }) {
-  const options = config?.models?.[model];
-  if (!options) return {};
+function videoChannelDurationRange(options, model, defaultDuration) {
+  for (const key of ["minSeconds", "maxSeconds"]) {
+    const value = options?.[key];
+    if (value !== undefined && (!defaultDuration || !videoSecondsInRange(value))) throw new Error("Invalid channel " + key + " for " + model);
+  }
+  if (!defaultDuration) return;
+  const min = options?.minSeconds ?? defaultDuration[0];
+  const max = options?.maxSeconds ?? defaultDuration[1];
+  if (min > max) throw new Error("Channel duration limits for " + model + " do not allow any supported duration");
+  return [min, max];
+}
+
+function videoChannelOptions(config, model, capabilities, { seconds, counts, resolution }, defaultDurationMessage) {
+  const models = config?.models;
+  if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
+  const settings = models?.[model];
+  const options = settings === undefined ? {} : plainObject(settings);
+  if (!options) throw new Error("Invalid channel configuration for " + model);
   // A saved config that no longer passes the schema can still reach the driver.
-  if (options.durationField !== undefined && (!durationRange || !VIDEO_DURATION_FIELDS.includes(options.durationField))) {
+  const { seconds: defaultDuration, references, referencesByResolution, requiresImage } = capabilities;
+  if (options.durationField !== undefined && (!defaultDuration || !VIDEO_DURATION_FIELDS.includes(options.durationField))) {
     throw new Error("Invalid channel durationField for " + model);
   }
-  if (durationRange && (options.minSeconds !== undefined || options.maxSeconds !== undefined)) {
-    const [modelMin, modelMax] = durationRange;
-    const min = Math.max(modelMin, options.minSeconds ?? modelMin);
-    const max = Math.min(modelMax, options.maxSeconds ?? modelMax);
-    if (min > max) throw new Error("Channel duration limits for " + model + " do not allow any supported duration");
-    if (seconds < min || seconds > max) {
-      const allowed = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
-      throw new Error("Channel requires " + allowed + " for " + model + ". Adjust seconds or duration.");
-    }
+  const durationRange = videoChannelDurationRange(options, model, defaultDuration);
+  if (durationRange && !videoSecondsInRange(seconds, durationRange)) {
+    if (options.minSeconds === undefined && options.maxSeconds === undefined) throw new Error(defaultDurationMessage(durationRange));
+    const [min, max] = durationRange;
+    const allowed = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
+    throw new Error("Channel requires " + allowed + " for " + model + ". Adjust seconds or duration.");
   }
+  const variantLimits = referencesByResolution?.[resolution];
+  const defaultCounts = variantLimits ?? references;
   for (const [type, limitKey, label] of [
     ["image", "maxImages", "image"],
     ["video", "maxVideos", "video"],
@@ -160,10 +187,20 @@ function videoChannelOptions(config, model, durationRange, { seconds, counts }) 
     if (field !== undefined && (count === undefined || typeof field !== "string" || referenceType(field) !== type)) {
       throw new Error("Invalid channel " + fieldKey + " for " + model);
     }
-    const limit = options[limitKey];
-    if (limit !== undefined && count > limit) {
+    const override = options[limitKey];
+    const minimum = type === "image" && requiresImage ? 1 : 0;
+    if (override !== undefined && (count === undefined || !Number.isSafeInteger(override) || override < minimum)) {
+      throw new Error("Invalid channel " + limitKey + " for " + model);
+    }
+    const limit = override ?? defaultCounts?.[type];
+    if (limit === undefined || count <= limit) continue;
+    if (override !== undefined) {
       throw new Error("The reference " + label + " limit for " + model + " on this channel is " + limit + ".");
     }
+    const media = "reference " + label + "s";
+    if (limit === 0) throw new Error(model + " does not support " + media + ".");
+    const variant = variantLimits ? " at " + resolution : "";
+    throw new Error(model + " supports at most " + limit + " " + media + variant + ".");
   }
   return options;
 }
@@ -547,19 +584,11 @@ function normalizedVideoSize(value, defaultResolution) {
   return raw ? parseVideoSize(raw) : { resolution: defaultResolution };
 }
 
-function validSeconds(seconds, [min, max]) {
-  return Number.isInteger(seconds) && seconds >= min && seconds <= max;
-}
-
-function requestDuration(req, model, { seconds: range, defaultSeconds }) {
-  if (!range) return undefined;
-  const [min, max] = range;
+function requestDuration(req, { seconds: range, defaultSeconds }) {
+  if (!range) return;
   const value = req.duration !== undefined ? req.duration : req.seconds;
   if (value === undefined || value === null || value === "") return defaultSeconds;
-  const seconds = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
-  if (validSeconds(seconds, range)) return seconds;
-  if (min === max) throw new Error(model + " duration must be " + min + " seconds");
-  throw new Error("Video duration must be an integer between " + min + " and " + max + " seconds");
+  return parseVideoSeconds(value);
 }
 
 function generationInput(req) {
@@ -595,7 +624,7 @@ function normalizeRequest(req, model, mappedModel) {
     if (resolution !== quality) throw new Error(canonical + " resolution must match quality");
   }
   if (profile.requiresImage && !images.length) throw new Error(model + " requires at least one reference image");
-  const facts = usageFacts(profile, resolution, requestDuration(source, model, profile));
+  const facts = usageFacts(profile, resolution, requestDuration(source, profile));
   const body = { model: resolveUpstreamModel(mappedModel, canonical), prompt };
   if (facts.seconds !== undefined) body.seconds = facts.seconds;
   body.size = profile.family === "h3" ? resolution.toUpperCase() : resolution;
@@ -639,7 +668,7 @@ function completedSeconds(sources, limits) {
     for (const value of [source.duration, source.seconds, source.output_seconds]) {
       if (typeof value !== "number" && typeof value !== "string") continue;
       const seconds = Number(value);
-      if (validSeconds(seconds, limits)) return seconds;
+      if (videoSecondsInRange(seconds, limits)) return seconds;
     }
   }
 }
@@ -679,7 +708,9 @@ export function buildSubmitRequest(ctx) {
   const files = viaGateway(ctx) ? [] : (ctx.files ?? []);
   const references = files.length ? images.filter((image) => typeof image === "string" && image.trim()) : images;
   const profile = PROFILES[model];
-  const options = videoChannelOptions(ctx.config, model, profile.seconds, { seconds, counts: { image: references.length + files.length } });
+  const options = videoChannelOptions(ctx.config, model, profile, { seconds, counts: { image: references.length + files.length } }, ([min, max]) =>
+    min === max ? model + " duration must be " + min + " seconds" : "Video duration must be an integer between " + min + " and " + max + " seconds"
+  );
   const size = videoSubmitSize(
     options.sizeMode,
     facts.resolution,
@@ -711,13 +742,18 @@ export function buildSubmitRequest(ctx) {
   return { ...request, body };
 }
 
-export function parseSubmitResponse(_ctx, resp) {
+export function parseSubmitResponse(ctx, resp) {
   const body = plainObject(resp.body);
   const id = taskID(body);
   if (!id) throw new Error("Video provider did not return a task id");
   const status = responseStatus(body);
   if (status === "FAILURE") throw new Error(trimmed(body.error && body.error.message) || "Video generation failed");
-  return { taskId: id, taskData: body };
+  const result = { taskId: id, taskData: body };
+  const model = canonicalModel(ctx?.model);
+  // Polling uses the duration range selected at submission even after a channel edit.
+  const durationRange = videoChannelDurationRange(ctx?.config?.models?.[model], model, PROFILES[model]?.seconds);
+  if (durationRange) result.state = { durationRange };
+  return result;
 }
 
 export function extractUsage(ctx) {
@@ -755,7 +791,7 @@ export function extractUsageOnComplete(task, _taskResult, body) {
   if (!model || !plainObject(body)) return null;
   const profile = PROFILES[model];
   const sources = [body.output, body.result, body.video, body].filter(plainObject);
-  const seconds = profile.seconds && completedSeconds(sources, profile.seconds);
+  const seconds = profile.seconds && completedSeconds(sources, task?.state?.durationRange ?? profile.seconds);
   const facts = usageFacts(profile, completedResolution(sources), seconds);
   return Object.keys(facts).length ? facts : null;
 }

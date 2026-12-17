@@ -91,16 +91,18 @@ test("Muse channel settings preserve explicit pixels and scalar or array image U
   }
 });
 
-test("multipart channel renames preserve text values, original file refs and list order", () => {
-  const model = "happywan";
-  const videos = mediaURLs("video", 2);
+test("multipart channel renames preserve file refs and order while allowing more videos", () => {
+  const model = "wan-3.0";
+  const videos = mediaURLs("video", 6);
   const files = [
     { field: "images[]", ref: "request_file:images[]", filename: "one.png", mimeType: "image/png" },
     { field: "images[]", ref: "request_file:images[]#1", filename: "two.png", mimeType: "image/png" },
   ];
   const fields = { prompt: ["p"], videos, duration: ["7"] };
   const { requestBody } = plugin.protocols.openai_video.decodeRequest({ model, body: { kind: "multipart", fields, files } });
-  const config = { models: { [model]: { sizeMode: "omit", durationField: "duration", imageField: "reference_images[]", videoField: "reference_videos[]" } } };
+  const config = {
+    models: { [model]: { sizeMode: "omit", durationField: "duration", imageField: "reference_images[]", videoField: "reference_videos[]", maxVideos: 6 } },
+  };
   const ctx = { ...base, model, requestBody, requestHeaders: multipartHeaders, files, config };
   const request = plugin.buildSubmitRequest(ctx);
   assert.equal(request.bodyType, "multipart");
@@ -112,13 +114,14 @@ test("multipart channel renames preserve text values, original file refs and lis
     ...files.map(({ ref, filename, mimeType }) => ({ name: "reference_images[]", fileRef: ref, filename, mimeType })),
   ]);
   assert.deepEqual(plugin.extractUsage(ctx), { seconds: 7, resolution: "720p" });
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: undefined }), /at most 5 reference videos/);
   assert.throws(
-    () => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: { maxImages: 1 } } } }),
-    /The reference image limit for happywan on this channel is 1/
+    () => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: { maxImages: 1, maxVideos: 6 } } } }),
+    /The reference image limit for wan-3.0 on this channel is 1/
   );
 });
 
-test("channel request limits narrow model limits and unsafe field names fail closed", () => {
+test("channel limits can tighten defaults and invalid saved configuration fails closed", () => {
   const model = "happywan";
   const input = { prompt: "p", input_reference: image, videos: mediaURLs("video", 2), audios: mediaURLs("audio", 2) };
   const { requestBody } = surfaces.video(input, model);
@@ -133,17 +136,98 @@ test("channel request limits narrow model limits and unsafe field names fail clo
     [{ imageField: "model" }, /Invalid channel imageField for happywan/],
     [{ imageField: "videos" }, /Invalid channel imageField for happywan/],
     [{ audioField: "audios[][]" }, /Invalid channel audioField for happywan/],
+    [{ maxImages: -1 }, /Invalid channel maxImages for happywan/],
+    [{ maxImages: "2" }, /Invalid channel maxImages for happywan/],
+    [{ maxSeconds: 3601 }, /Invalid channel maxSeconds for happywan/],
   ]) {
     assert.throws(() => plugin.buildSubmitRequest({ ...submission, config: { models: { [model]: options } } }), message);
   }
   const conflicting = { ...submission, config: { models: { [model]: { minSeconds: 8, maxSeconds: 6 } } } };
   assert.throws(() => plugin.buildSubmitRequest(conflicting), /do not allow any supported duration/);
   assert.deepEqual(plugin.extractUsage(conflicting), { seconds: 5, resolution: "720p" });
-  const muse = surfaces.video({ prompt: "p", input_reference: image, videos: mediaURLs("video", 1) }, "muse-video");
+});
+
+test("Wan channel overrides reference and duration limits by public model", () => {
+  const model = "wan-3.0";
+  const limits = { maxImages: 15, maxVideos: 3, maxAudios: 0, minSeconds: 5, maxSeconds: 60 };
+  const config = { models: { [model]: limits } };
+  const images = mediaURLs("image", 15);
+  const videos = mediaURLs("video", 3);
+  const { requestBody } = surfaces.video({ prompt: "p", seconds: 60, images, videos }, model);
+  const ctx = { ...base, model, requestBody, config };
+  assert.deepEqual(plugin.buildSubmitRequest(ctx).body, { model: base.upstreamModel, prompt: "p", seconds: 60, size: "1280x720", images, videos });
+  const reserved = plugin.extractUsage(ctx);
+  assert.deepEqual(reserved, { seconds: 60, resolution: "720p" });
+  const completed = plugin.extractUsageOnComplete({ model, upstreamModel: base.upstreamModel }, {}, { seconds: 60.5 });
+  assert.deepEqual({ ...reserved, ...completed }, { seconds: 60.5, resolution: "720p" });
   assert.throws(
-    () => plugin.buildSubmitRequest({ ...base, model: muse.model, requestBody: muse.requestBody, config: { models: { [muse.model]: { maxVideos: 2 } } } }),
-    /does not support reference videos/
+    () => plugin.buildSubmitRequest({ ...ctx, config: { models: { happywan: limits } }, requestBody: { ...requestBody, seconds: 5 } }),
+    /at most 10 reference images/
   );
+
+  for (const [change, message] of [
+    [{ images: mediaURLs("image", 16) }, /reference image limit.*15/],
+    [{ videos: mediaURLs("video", 4) }, /reference video limit.*3/],
+    [{ audios: mediaURLs("audio", 1) }, /reference audio file limit.*0/],
+    [{ seconds: 4 }, /requires 5–60 seconds/],
+    [{ seconds: 61 }, /requires 5–60 seconds/],
+  ]) {
+    assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: { ...requestBody, ...change } }), message);
+  }
+});
+
+test("Wan channel duration endpoints replace their defaults independently", () => {
+  const model = "wan-3.0";
+  const submit = (limits, seconds) => {
+    const requestBody = seconds === undefined ? { prompt: "p" } : { prompt: "p", seconds };
+    return plugin.buildSubmitRequest({ ...base, model, requestBody, config: { models: { [model]: limits } } }).body;
+  };
+  const minOnly = { minSeconds: 1 };
+  const maxOnly = { maxSeconds: 3600 };
+  const shifted = { minSeconds: 31, maxSeconds: 60 };
+  assert.equal(submit(minOnly, 1).seconds, 1);
+  assert.equal(submit(maxOnly, 3600).seconds, 3600);
+  assert.equal(submit(maxOnly).seconds, 5);
+  assert.equal(submit(shifted, 31).seconds, 31);
+  for (const [limits, seconds, message] of [
+    [minOnly, 31, /requires 1–30 seconds/],
+    [maxOnly, 3, /requires 4–3600 seconds/],
+    [shifted, undefined, /requires 31–60 seconds/],
+    [{ minSeconds: 31 }, undefined, /do not allow any supported duration/],
+  ]) {
+    assert.throws(() => submit(limits, seconds), message);
+  }
+  const outOfBounds = { ...base, model, requestBody: { prompt: "p", seconds: 3601 }, config: { models: { [model]: maxOnly } } };
+  assert.throws(() => plugin.extractUsage(outOfBounds), /duration must be an integer between 1 and 3600/);
+});
+
+test("Muse channel can enable default-disabled media and still requires an image", () => {
+  const model = "muse-video";
+  const references = { videos: mediaURLs("video", 1), audios: mediaURLs("audio", 1) };
+  const { requestBody } = surfaces.video({ prompt: "p", input_reference: image, ...references }, model);
+  const ctx = { ...base, model, requestBody };
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: { maxVideos: 1 } } } }), /does not support reference audio files/);
+  const config = { models: { [model]: { maxVideos: 1, maxAudios: 1 } } };
+  assert.deepEqual(plugin.buildSubmitRequest({ ...ctx, config }).body, {
+    model: base.upstreamModel,
+    prompt: "p",
+    seconds: 5,
+    input_reference: image,
+    ...references,
+  });
+  assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config, requestBody: { prompt: "p", ...references } }), /requires at least one reference image/);
+});
+
+test("H3 keeps resolution-specific defaults for reference types without a channel override", () => {
+  const model = "minimax-h3";
+  const images = mediaURLs("image", 10);
+  const videos = mediaURLs("video", 4);
+  const config = { models: { [model]: { maxImages: 10 } } };
+  const submit = (size, references) => plugin.buildSubmitRequest({ ...base, model, config, requestBody: { prompt: "p", size, ...references } }).body;
+  assert.deepEqual(submit("768p", { images }).images, images);
+  assert.throws(() => submit("768p", { images, videos }), /at most 3 reference videos at 768p/);
+  assert.deepEqual(submit("1080p", { images, videos }).videos, videos);
+  assert.throws(() => submit("1080p", { images: mediaURLs("image", 11), videos }), /reference image limit.*10/);
 });
 
 test("Video JSON ignores empty references and rejects malformed values and same-type aliases", () => {
