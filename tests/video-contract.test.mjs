@@ -486,6 +486,26 @@ for (const key of keys) {
     }
   });
 
+  test(`${meta.key} groups applicable channel options and valid limits by public model`, () => {
+    const durationFields = ["durationField", "minSeconds", "maxSeconds"];
+    const sharedFields = ["sizeMode", "imageField", "maxImages"];
+    if (isOpenAI) sharedFields.push("videoField", "audioField", "maxVideos", "maxAudios");
+    assert.deepEqual(Object.keys(meta.channelConfig.properties), ["models"]);
+    const { properties: settings } = meta.channelConfig.properties.models;
+    assert.deepEqual(Object.keys(settings), models);
+    const requiresImage = isOpenAI ? "muse-video" : "minimax-h3";
+    for (const [model, { properties }] of Object.entries(settings)) {
+      const hasDuration = isOpenAI || model === "minimax-h3" || model.startsWith("seedance-");
+      assert.deepEqual(Object.keys(properties).sort(), sharedFields.concat(hasDuration ? durationFields : []).sort(), model);
+      assert.equal(properties.maxImages.minimum, Number(model === requiresImage), model);
+    }
+    const ranges = isOpenAI ? { "muse-video": [2, 10], "veo-3.1": [1, 3600] } : { "minimax-h3": [5, 15], "seedance-2.0": [5, 5] };
+    for (const [model, range] of Object.entries(ranges)) {
+      const { minSeconds, maxSeconds } = settings[model].properties;
+      assert.deepEqual([maxSeconds.minimum, minSeconds.maximum], range, model);
+    }
+  });
+
   test(`${meta.key} rejects unsupported sizes at decode and submission and ignores invalid completion sizes`, () => {
     for (const model of ["wan-3.0", "seedance-2.5", "muse-video"]) {
       const unsupported = /[Uu]nsupported video (size|resolution)/;

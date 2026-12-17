@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.12");
+  assert.equal(plugin.meta.version, "1.0.13");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -33,6 +33,117 @@ test("HappyWan Video JSON preserves reference field names, URL shapes and order"
       }
     }
   }
+});
+
+test("channel settings reshape Videos and Responses JSON by public model while keeping submission usage", () => {
+  const model = "happywan";
+  const videos = mediaURLs("video", 2);
+  const [audio] = mediaURLs("audio", 1);
+  const metadata = { note: "keep" };
+  const input = { prompt: "p", size: "1080x1920", seconds: 7, images: [image, secondImage], videos, reference_audios: audio, metadata };
+  const config = {
+    models: {
+      [model]: {
+        sizeMode: "resolution",
+        durationField: "duration",
+        imageField: "reference_images[]",
+        videoField: "reference_videos[]",
+        audioField: "audios",
+        maxImages: 2,
+        minSeconds: 6,
+        maxSeconds: 8,
+      },
+    },
+  };
+  const expected = {
+    "model": base.upstreamModel,
+    "prompt": "p",
+    "duration": 7,
+    "size": "1080p",
+    "reference_images[]": [image, secondImage],
+    "reference_videos[]": videos,
+    "audios": audio,
+    metadata,
+  };
+  for (const surface of ["video", "responses"]) {
+    const { requestBody, modelVariant } = surfaces[surface](input, model);
+    const ctx = { ...base, model, requestBody, config };
+    const { action, body } = plugin.buildSubmitRequest(ctx);
+    assert.equal(modelVariant, "1080p", surface);
+    assert.equal(action, "reference_to_video", surface);
+    assert.deepEqual(body, expected, surface);
+    assert.deepEqual(plugin.extractUsage(ctx), { seconds: 7, resolution: "1080p" }, surface);
+  }
+});
+
+test("Muse channel settings preserve explicit pixels and scalar or array image URLs", () => {
+  const model = "muse-video";
+  const options = { sizeMode: "pixels", durationField: "duration", imageField: "images", maxImages: 5 };
+  const config = { models: { [model]: options } };
+  const input = { prompt: "p", size: "720x1280", seconds: 7 };
+  const { requestBody: defaultBody } = surfaces.video({ ...input, input_reference: image }, model);
+  const otherModel = { ...base, model, requestBody: defaultBody, config: { models: { happywan: options } } };
+  assert.deepEqual(plugin.buildSubmitRequest(otherModel).body, { model: base.upstreamModel, prompt: "p", seconds: 7, input_reference: image });
+  for (const reference of [image, [image]]) {
+    const { requestBody } = surfaces.video({ ...input, input_reference: reference }, model);
+    const ctx = { ...base, model, requestBody, config };
+    assert.deepEqual(plugin.buildSubmitRequest(ctx).body, { model: base.upstreamModel, prompt: "p", duration: 7, size: "720x1280", images: reference });
+  }
+});
+
+test("multipart channel renames preserve text values, original file refs and list order", () => {
+  const model = "happywan";
+  const videos = mediaURLs("video", 2);
+  const files = [
+    { field: "images[]", ref: "request_file:images[]", filename: "one.png", mimeType: "image/png" },
+    { field: "images[]", ref: "request_file:images[]#1", filename: "two.png", mimeType: "image/png" },
+  ];
+  const fields = { prompt: ["p"], videos, duration: ["7"] };
+  const { requestBody } = plugin.protocols.openai_video.decodeRequest({ model, body: { kind: "multipart", fields, files } });
+  const config = { models: { [model]: { sizeMode: "omit", durationField: "duration", imageField: "reference_images[]", videoField: "reference_videos[]" } } };
+  const ctx = { ...base, model, requestBody, requestHeaders: multipartHeaders, files, config };
+  const request = plugin.buildSubmitRequest(ctx);
+  assert.equal(request.bodyType, "multipart");
+  assert.deepEqual(request.parts, [
+    { name: "model", value: base.upstreamModel },
+    { name: "prompt", value: "p" },
+    { name: "duration", value: 7 },
+    ...videos.map((value) => ({ name: "reference_videos[]", value })),
+    ...files.map(({ ref, filename, mimeType }) => ({ name: "reference_images[]", fileRef: ref, filename, mimeType })),
+  ]);
+  assert.deepEqual(plugin.extractUsage(ctx), { seconds: 7, resolution: "720p" });
+  assert.throws(
+    () => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: { maxImages: 1 } } } }),
+    /The reference image limit for happywan on this channel is 1/
+  );
+});
+
+test("channel request limits narrow model limits and unsafe field names fail closed", () => {
+  const model = "happywan";
+  const input = { prompt: "p", input_reference: image, videos: mediaURLs("video", 2), audios: mediaURLs("audio", 2) };
+  const { requestBody } = surfaces.video(input, model);
+  const submission = { ...base, model, requestBody };
+  for (const [options, message] of [
+    [{ maxImages: 0 }, /The reference image limit for happywan on this channel is 0/],
+    [{ maxVideos: 1 }, /The reference video limit for happywan on this channel is 1/],
+    [{ maxAudios: 1 }, /The reference audio file limit for happywan on this channel is 1/],
+    [{ minSeconds: 6 }, /requires 6–45 seconds/],
+    [{ maxSeconds: 4 }, /requires 4 seconds for happywan/],
+    [{ durationField: "prompt" }, /Invalid channel durationField for happywan/],
+    [{ imageField: "model" }, /Invalid channel imageField for happywan/],
+    [{ imageField: "videos" }, /Invalid channel imageField for happywan/],
+    [{ audioField: "audios[][]" }, /Invalid channel audioField for happywan/],
+  ]) {
+    assert.throws(() => plugin.buildSubmitRequest({ ...submission, config: { models: { [model]: options } } }), message);
+  }
+  const conflicting = { ...submission, config: { models: { [model]: { minSeconds: 8, maxSeconds: 6 } } } };
+  assert.throws(() => plugin.buildSubmitRequest(conflicting), /do not allow any supported duration/);
+  assert.deepEqual(plugin.extractUsage(conflicting), { seconds: 5, resolution: "720p" });
+  const muse = surfaces.video({ prompt: "p", input_reference: image, videos: mediaURLs("video", 1) }, "muse-video");
+  assert.throws(
+    () => plugin.buildSubmitRequest({ ...base, model: muse.model, requestBody: muse.requestBody, config: { models: { [muse.model]: { maxVideos: 2 } } } }),
+    /does not support reference videos/
+  );
 });
 
 test("Video JSON ignores empty references and rejects malformed values and same-type aliases", () => {
@@ -427,9 +538,12 @@ test("Muse requires one to nine images and rejects video and audio references at
 });
 
 test("OpenAI Video uses the same submission and polling paths for vendor and new_api", () => {
+  const { requestBody } = surfaces.video({ prompt: "p", size: "720x1280" });
   for (const kind of [undefined, "vendor", "new_api"]) {
-    const ctx = { ...base, upstream: kind ? { kind } : undefined, requestBody: surfaces.video({ prompt: "p" }).requestBody };
-    assert.equal(plugin.buildSubmitRequest(ctx).url, `${base.baseUrl}/v1/videos`);
+    const ctx = { ...base, upstream: kind ? { kind } : undefined, requestBody };
+    const request = plugin.buildSubmitRequest(ctx);
+    assert.equal(request.url, `${base.baseUrl}/v1/videos`);
+    assert.deepEqual(request.body, { model: base.upstreamModel, prompt: "p", seconds: 5, size: "720x1280" });
     assert.equal(plugin.buildQueryRequest({ ...ctx, taskId: "task/id" }).url, `${base.baseUrl}/v1/videos/task%2Fid`);
   }
   assert.deepEqual(plugin.parseSubmitResponse({}, { body: { id: "video-id", status: "queued" } }), {
