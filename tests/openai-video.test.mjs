@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.16");
+  assert.equal(plugin.meta.version, "1.0.17");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);

@@ -704,47 +704,41 @@ for (const key of keys) {
     }
   });
 
+  const frameFile = { field: "input_reference", ref: "request_file:input_reference", filename: "frame.png", mimeType: "image/png", size: 4096 };
+  const frameFields = ["size", "resolution", "ratio", "aspect_ratio"];
+
   test(`${key} sends or omits aspect ratios across decoded requests without changing billing`, () => {
     const model = "seedance-2.0";
-    const file = { field: "input_reference", ref: "request_file:input_reference", filename: "frame.png", mimeType: "image/png", size: 4096 };
     const defaults = { aspectRatioField: "aspect_ratio", autoAspectRatioMode: "omit", sizeMode: "resolution" };
+    const modelOptions = { aspectRatioField: "ratio", allowedAspectRatios: ["1:1", "21:9", "auto"], defaultAspectRatio: "1:1" };
     for (const [ratio, expected, override] of [
       ["7:3", "21:9", {}],
       ["auto", "auto", { autoAspectRatioMode: "send" }],
       ["auto", undefined, {}],
     ]) {
-      const canonicalRatio = ratio === "7:3" ? "21:9" : ratio;
       const cases = {
         video: { ratio },
         responses: { metadata: { aspect_ratio: ratio, ...(isOpenAI ? { note: "keep" } : { seed: 0 }) } },
-        multipart: { ratio, metadata: { aspect_ratio: canonicalRatio, note: "keep" } },
+        multipart: { ratio, metadata: { aspect_ratio: expected ?? ratio, note: "keep" } },
         native: { aspect_ratio: ratio },
       };
-      const modelOptions = { aspectRatioField: "ratio", allowedAspectRatios: ["1:1", "21:9", "auto"], defaultAspectRatio: "1:1", ...override };
-      const config = { defaults, models: { [model]: modelOptions } };
+      const config = { defaults, models: { [model]: { ...modelOptions, ...override } } };
+      const expectedFields = [["size", "1080p"]];
+      if (expected !== undefined) expectedFields.unshift(["ratio", expected]);
       for (const [surface, decode] of Object.entries(surfaces)) {
         const label = `${surface}: ${ratio} -> ${expected}`;
         const multipart = surface === "multipart";
-        const files = multipart ? [file] : [];
+        const files = multipart ? [frameFile] : [];
         const { requestBody, modelVariant } = decode({ prompt: "p", size: "1080p", seconds: 5, ...cases[surface] }, model, files);
         const ctx = { ...upstream, model, requestBody, files, config };
         const request = plugin.buildSubmitRequest(ctx);
         if (multipart) {
           assert.equal(request.bodyType, "multipart", label);
-          assert.equal(request.parts.find(({ fileRef }) => fileRef === file.ref)?.name, file.field, label);
+          assert.equal(request.parts.find(({ fileRef }) => fileRef === frameFile.ref)?.name, frameFile.field, label);
           if (isOpenAI) assert.equal(request.parts.find(({ name }) => name === "metadata")?.value, '{"note":"keep"}', label);
         }
         const fields = multipart ? request.parts.map(({ name, value }) => [name, value]) : Object.entries(request.body);
-        assert.deepEqual(
-          fields.filter(([name]) => ["size", "resolution", "ratio", "aspect_ratio"].includes(name)).sort(),
-          expected === undefined
-            ? [["size", "1080p"]]
-            : [
-                ["ratio", expected],
-                ["size", "1080p"],
-              ],
-          label
-        );
+        assert.deepEqual(fields.filter(([name]) => frameFields.includes(name)).sort(), expectedFields, label);
         if (surface === "responses") {
           if (isOpenAI) assert.deepEqual(request.body.metadata, { note: "keep" }, label);
           else assert.equal(request.body.seed, 0, label);
@@ -757,11 +751,11 @@ for (const key of keys) {
 
   test(`${key} preserves an explicit tier when selecting automatic aspect ratio across decoded requests`, () => {
     const model = "seedance-2.0";
-    const file = { field: "input_reference", ref: "request_file:input_reference", filename: "frame.png", mimeType: "image/png", size: 4096 };
     const defaults = { sizeField: "resolution", resolutionCase: "upper" };
     const config = { defaults, models: { [model]: { defaultAspectRatio: "auto" } } };
+    const pixels = { ...config, defaults: { ...defaults, sizeMode: "pixels" } };
     for (const [surface, decode] of Object.entries(surfaces)) {
-      const files = surface === "multipart" ? [file] : [];
+      const files = surface === "multipart" ? [frameFile] : [];
       const field = surface === "responses" ? "size" : "resolution";
       for (const [input, tier, expected] of [
         [{ [field]: "4k" }, "4k", "4K"],
@@ -772,23 +766,12 @@ for (const key of keys) {
         const request = plugin.buildSubmitRequest(ctx);
         const fields = files.length ? request.parts.map(({ name, value }) => [name, value]) : Object.entries(request.body);
         const label = `${surface}: ${JSON.stringify(input)}`;
-        const frame = fields.filter(([name]) => ["size", "resolution", "aspect_ratio"].includes(name)).sort();
-        assert.deepEqual(
-          frame,
-          expected === undefined
-            ? [["aspect_ratio", "auto"]]
-            : [
-                ["aspect_ratio", "auto"],
-                ["resolution", expected],
-              ],
-          label
-        );
+        const expectedFields = [["aspect_ratio", "auto"]];
+        if (expected !== undefined) expectedFields.push(["resolution", expected]);
+        assert.deepEqual(fields.filter(([name]) => frameFields.includes(name)).sort(), expectedFields, label);
         assert.equal(modelVariant, tier, label);
         assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, resolution: tier }, label);
-        if (input[field]) {
-          const pixels = { ...config, defaults: { ...defaults, sizeMode: "pixels" } };
-          assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: pixels }), /auto.*resolution.*omit/i, label);
-        }
+        if (input[field]) assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: pixels }), /auto.*resolution.*omit/i, label);
       }
     }
   });
@@ -796,16 +779,19 @@ for (const key of keys) {
   if (!isOpenAI) {
     test("video-generation reconciles tier and dimension aliases when aspect ratios are enabled", () => {
       const model = "seedance-2.0";
-      const config = { defaults: { sizeMode: "pixels" }, models: { [model]: { defaultAspectRatio: "auto" } } };
+      const modelSettings = { [model]: { defaultAspectRatio: "auto" } };
+      const pixelConfig = { defaults: { sizeMode: "pixels" }, models: modelSettings };
+      const resolutionConfig = { defaults: { sizeMode: "resolution" }, models: modelSettings };
+      const ctx = { ...upstream, model };
       for (const [surface, decode] of Object.entries(surfaces)) {
         const vertical = decode({ prompt: "p", resolution: "720p", metadata: { resolution: "720x1280" } }, model);
-        const ctx = { ...upstream, model, requestBody: vertical.requestBody };
+        const verticalCtx = { ...ctx, requestBody: vertical.requestBody };
         assert.equal(vertical.modelVariant, "720p", surface);
-        assert.equal(plugin.buildSubmitRequest(ctx).body.size, "720p", surface);
-        assert.equal(plugin.buildSubmitRequest({ ...ctx, config }).body.size, "720x1280", surface);
-        assert.deepEqual(plugin.extractUsage({ ...ctx, config }), { seconds: 5, resolution: "720p" }, surface);
+        assert.equal(plugin.buildSubmitRequest(verticalCtx).body.size, "720p", surface);
+        assert.equal(plugin.buildSubmitRequest({ ...verticalCtx, config: pixelConfig }).body.size, "720x1280", surface);
+        assert.deepEqual(plugin.extractUsage({ ...verticalCtx, config: pixelConfig }), { seconds: 5, resolution: "720p" }, surface);
         const sameTier = decode({ prompt: "p", resolution: "720P", size: "720p", metadata: { resolution: "720p" } }, model);
-        const tiers = plugin.buildSubmitRequest({ ...ctx, requestBody: sameTier.requestBody, config: { ...config, defaults: { sizeMode: "resolution" } } });
+        const tiers = plugin.buildSubmitRequest({ ...ctx, requestBody: sameTier.requestBody, config: resolutionConfig });
         assert.equal(tiers.body.size, "720p", surface);
         assert.equal(tiers.body.aspect_ratio, "auto", surface);
 
@@ -821,7 +807,7 @@ for (const key of keys) {
           assert.equal(plugin.buildSubmitRequest(conflicting).body.size, tier, surface);
           for (const sizeMode of ["pixels", "resolution", "omit"]) {
             assert.throws(
-              () => plugin.buildSubmitRequest({ ...conflicting, config: { ...config, defaults: { sizeMode } } }),
+              () => plugin.buildSubmitRequest({ ...conflicting, config: { defaults: { sizeMode }, models: modelSettings } }),
               /resolution labels|pixel dimensions/i,
               `${surface}: ${JSON.stringify(input)} (${sizeMode})`
             );
@@ -1044,8 +1030,7 @@ for (const key of keys) {
     const { requestBody } = surfaces.video({ prompt: "p", resolution: "1080p" }, model);
     const ctx = { ...upstream, model, config, requestBody };
     assert.equal(plugin.buildSubmitRequest(ctx).body.size, "1080p");
-    const reserved = plugin.extractUsage(ctx);
-    assert.deepEqual(reserved, { seconds: 5, resolution: "1080p" });
+    assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, resolution: "1080p" });
     const { state } = plugin.parseSubmitResponse(ctx, { body: { id: "upstream-task" } });
     const task = { ...upstream, model, state };
     const cases = [
@@ -1067,10 +1052,9 @@ for (const key of keys) {
     for (const [output, expected] of cases) {
       const body = { status: "completed", ...output };
       const result = plugin.parseTaskResult(task, body);
-      assert.equal(result.status, "SUCCESS");
-      const facts = plugin.extractUsageOnComplete(task, result, body);
-      assert.deepEqual(facts, expected, JSON.stringify(output));
-      assert.deepEqual({ ...reserved, ...facts }, { ...reserved, ...expected }, JSON.stringify(output));
+      const label = JSON.stringify(output);
+      assert.equal(result.status, "SUCCESS", label);
+      assert.deepEqual(plugin.extractUsageOnComplete(task, result, body), expected, label);
     }
   });
 

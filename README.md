@@ -108,7 +108,7 @@ curl https://gateway.example/v1/videos \
 }
 ```
 
-`metadata` 可透传描述信息。渠道启用画面比例配置后，插件也从中读取 `aspect_ratio` 或 `ratio`。其中的 `seconds`、`duration`、`size`、`resolution`、`n`、`quality`、`count`、`batch_size` 会被拒绝。顶层 `n`、`quality`、`count`、`batch_size` 亦不支持。其他未知顶层字段不向上游转发。 [画面比例](#画面比例)
+`metadata` 可透传描述信息，也可提供渠道已启用的画面比例。其中的 `seconds`、`duration`、`size`、`resolution`、`n`、`quality`、`count`、`batch_size` 会被拒绝。顶层 `n`、`quality`、`count`、`batch_size` 亦不支持。其他未知顶层字段不向上游转发。 [画面比例](#画面比例)
 
 上传文件和 `data:` URL 声明的 `image/*`、`video/*` 或 `audio/*` 必须与参考字段匹配。缺省 MIME、通用 MIME（如 `application/octet-stream`）和普通 URL 可正常提交。
 
@@ -195,11 +195,11 @@ curl https://gateway.example/v1/videos \
 
 预扣采用实际发送的时长，出站字段和形态可独立于选路和计费档位配置。`openai-video` 按上游报告的 `(0, 3600]` 秒结算，接受正小数。`video-generation` 采用提交档位的有效区间内的整数秒，包含区间内未列于 `allowedSeconds` 的值。结算区间在提交时保存。旧任务没有区间快照时使用模型默认区间。缺少有效报告时保留预扣秒数。
 
-两插件从完成响应顶层及 `output`、`result`、`video` 中读取尺寸，优先采用有效的 `resolution`，其次读取 `size` 或同一对象内完整的 `width` 和 `height`。方形及超宽等尺寸按档位表中的短边识别，例如 `720x720` 和 `1680x720` 均属于 `720p`。缺少有效尺寸时保留预扣档位。
+两插件从完成响应顶层及 `output`、`result`、`video` 中依次查找有效的 `resolution`、`size` 或同一对象内的 `width` 和 `height`。方形及超宽尺寸可按档位表的短边识别，例如 `720x720` 和 `1680x720` 均属于 `720p`。缺少有效尺寸时保留预扣档位。
 
 ### 画面比例
 
-以下配置可粘贴到任一插件的供应商渠道。两个模型都发送分辨率档位，缺省时由上游决定比例。Seedance 2.0 发送 `ratio: "auto"`，Seedance 2.0 Fast 省略比例字段。
+此配置可用于任一插件的供应商渠道。两个模型都发送档位名。缺省时，Seedance 2.0 发送 `ratio: "auto"`，Seedance 2.0 Fast 省略比例字段，由上游决定画面比例。
 
 ```json
 {
@@ -219,26 +219,24 @@ curl https://gateway.example/v1/videos \
 }
 ```
 
-`allowedAspectRatios` 和 `defaultAspectRatio` 接受由两个正整数组成的 `W:H` 字符串，以及严格小写的 `auto`。名单至少包含一项，每种写法只能列一次。名单约束默认值和客户端明确指定的画面比例，数值比例按约分匹配并采用名单中的写法，例如客户端提交 `7:3`，名单包含 `21:9` 时，上游收到 `21:9`。
+配置 `aspectRatioField`、`allowedAspectRatios` 或 `defaultAspectRatio` 可启用比例处理。全部比例选项省略时，插件沿用原有的比例和尺寸规则。名单和默认值接受两个正整数组成的 `W:H` 字符串，以及严格小写的 `auto`。名单须非空且写法唯一，并约束默认值和选中的比例。数值按约分匹配，出站采用名单中的写法，例如用 `21:9` 匹配请求的 `7:3`。名单含 `auto` 时，客户端可显式请求 `auto`，默认值可省略。无名单时可单独设置 `defaultAspectRatio: "auto"`。
 
-在模型的名单中加入 `auto`，即可允许客户端显式请求 `auto`，同时可省略模型默认值。没有名单时，单独设置 `defaultAspectRatio: "auto"` 也能启用。`aspectRatioField`、`autoAspectRatioMode` 和尺寸出站设置仅控制上游请求的字段。全部比例选项省略时，插件沿用原有行为。
+请求顶层或 `metadata` 的 `aspect_ratio` 或 `ratio` 优先，其次是明确像素尺寸、模型默认比例、缺省出站像素尺寸。显式 `auto` 可覆盖数值默认比例，与明确像素同用时则按像素比例匹配名单。`854x480` 视为 `16:9`，`1280x768` 视为 `5:3`，竖向尺寸采用对应的倒数。比例别名相互冲突、数值比例与明确像素冲突或超出名单时，插件在预扣前拒绝。设置名单后，若只发送档位或省略尺寸，客户端须明确提供比例或像素尺寸，或者为模型设置默认比例。
 
-插件依次考虑请求顶层或 `metadata` 中显式给出的 `aspect_ratio` 或 `ratio`、请求明确给出的像素尺寸、模型默认比例、实际出站的缺省像素尺寸。显式 `auto` 可覆盖数值默认比例，也可与明确像素同时使用，此时以像素比例为准且仍受名单约束。`854x480` 视为 `16:9`，`1280x768` 视为 `5:3`，竖向尺寸采用对应的倒数。显式的比例别名相互冲突、数值比例与明确像素冲突或超出名单时，插件在预扣前拒绝。设置名单时，若仅发送档位或省略尺寸，客户端须明确提供比例或像素尺寸，或者为模型配置默认比例。
+启用比例后，`video-generation` 在所有出站模式校验 `resolution`、`size` 和 `metadata.resolution`。档位必须相同，明确像素尺寸也须一致。`resolution: "720p"` 可与 `metadata.resolution: "720x1280"` 合用为竖屏。若同时设置 `resolution: "720p"` 和 `size: "1080p"`，会在预扣前拒绝。
 
-启用比例配置后，`video-generation` 要求 `resolution`、`size` 和 `metadata.resolution` 中给出的有效档位名或像素尺寸属于同一档位，明确的像素尺寸也须一致。例如 `resolution: "720p"` 配合 `metadata.resolution: "720x1280"` 时采用竖屏，同时给出 `resolution: "720p"` 和 `size: "1080p"` 时则在预扣前拒绝，适用于所有出站模式。省略比例配置时沿用原来的字段优先级。
+需要发送比例字段时，插件依次采用 `aspectRatioField`、客户端的比例别名或 `aspect_ratio`。选中 `auto` 时，`send` 仅在顶层发送一次，`omit` 则清除顶层与 `metadata` 的比例字段。选中数值比例且按像素出站时，只有配置了 `aspectRatioField` 才会额外发送比例字段。
 
-选中 `auto` 时，模型可覆盖渠道 `defaults` 中的 `autoAspectRatioMode`。`send` 在顶层发送一次 `auto`，优先使用 `aspectRatioField`，其次采用客户端的比例别名，缺省用 `aspect_ratio`。`omit` 同时省略顶层与 `metadata` 中的比例字段。
+`sizeMode: "resolution"` 发送档位名，`sizeMode: "omit"` 及 Muse Video 的默认行为省略尺寸。选中 `auto` 且客户端省略尺寸时，像素出站省略尺寸字段。选中 `auto` 且客户端明确给出档位时，默认按像素出站的 `openai-video` 普通模型按 `sizeField` 和 `resolutionCase` 发送该档位。此时若显式设置 `sizeMode: "pixels"`，两插件均在预扣前拒绝，可改用 `resolution` 或 `omit`。选路和预扣采用所选档位及适用秒数。
 
-`sizeMode: "resolution"` 仍发送档位名，`sizeMode: "omit"` 及 Muse Video 的默认行为仍省略尺寸。`openai-video` 的普通模型默认使用像素出站，选中 `auto` 且客户端明确给出如 `1080p` 或 `4k` 的档位时，按 `sizeField` 和 `resolutionCase` 发送档位名。两插件选中 `auto`、客户端明确给出档位且渠道显式配置 `sizeMode: "pixels"` 时会在预扣前拒绝，请改用 `resolution` 或 `omit`。客户端省略尺寸且选中 `auto` 时，像素出站省略尺寸字段。选路和计费继续采用所选档位与适用的秒数。
-
-选中数值比例时，像素出站优先使用档位表中的横向或竖向尺寸，其他比例按该档位的短边生成，合成尺寸的任一边最多为 3840 像素。尺寸无法表达所选比例时，可将 `sizeMode` 改为 `resolution` 或 `omit`，通过比例字段传递。省略 `aspectRatioField` 时，像素出站用尺寸表达数值比例，档位出站或省略尺寸时沿用客户端给出的比例字段名，缺省用 `aspect_ratio`。
-
-请求方形或超宽画面时，建议同时给出档位和比例，例如 `{"size":"720p","aspect_ratio":"1:1"}`。请求使用像素尺寸时，请选择档位表中的横向或竖向尺寸。
+选中数值比例时，像素出站优先使用档位表中的横向或竖向尺寸，其他比例按档位短边生成，任一边最多 3840 像素。尺寸无法表达所选比例时，可改用 `sizeMode: "resolution"` 或 `"omit"`，通过比例字段传递。请求使用像素尺寸时，请选择档位表内的尺寸。请求方形或超宽画面时，建议同时给出档位和比例，例如 `{"size":"720p","aspect_ratio":"1:1"}`。
 
 ## 发布状态
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.17` 和 `video-generation@2.0.18` 统一了画面比例匹配和上游尺寸选择逻辑。
 
 `openai-video@1.0.16` 和 `video-generation@2.0.17` 支持按渠道选择画面比例的出站字段，并按公开模型配置允许的比例及默认值。模型支持 `auto` 时，可配置发送自动比例或省略比例字段。 [画面比例](#画面比例)
 
