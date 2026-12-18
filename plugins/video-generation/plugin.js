@@ -41,6 +41,10 @@ const RESOLUTION_DIMENSIONS = {
   "4k": "3840x2160",
 };
 const RESOLUTIONS = Object.keys(RESOLUTION_DIMENSIONS);
+const RESOLUTION_SHORT_SIDES = Object.fromEntries(
+  Object.entries(RESOLUTION_DIMENSIONS).map(([resolution, dimensions]) => [resolution, Math.min(...dimensions.split("x").map(Number))])
+);
+const MAX_VIDEO_PIXEL_SIDE = Math.max(...Object.values(RESOLUTION_DIMENSIONS).flatMap((dimensions) => dimensions.split("x").map(Number)));
 const RESOLUTION_FIELD = {
   enum: RESOLUTIONS,
   modelVariant: true,
@@ -56,6 +60,40 @@ function parseVideoSize(value) {
     if (normalized === dimensions || normalized === dimensions.split("x").reverse().join("x")) return { resolution, dimensions: normalized };
   }
   return null;
+}
+
+const VIDEO_RESOLUTION_CATALOG = {
+  dimensions: RESOLUTION_DIMENSIONS,
+  synthesizePixels(resolution, ratioWidth, ratioHeight) {
+    const scale = RESOLUTION_SHORT_SIDES[resolution] / Math.min(ratioWidth, ratioHeight);
+    const width = ratioWidth * scale;
+    const height = ratioHeight * scale;
+    if (Number.isInteger(scale) && Math.max(width, height) <= MAX_VIDEO_PIXEL_SIDE) return `${width}x${height}`;
+  },
+};
+
+function videoResolutionFromReportedPixels(value) {
+  if (!/^[1-9][0-9]*x[1-9][0-9]*$/.test(value)) return;
+  const [width, height] = value.split("x").map(Number);
+  if (Math.max(width, height) > MAX_VIDEO_PIXEL_SIDE) return;
+  const shortSide = Math.min(width, height);
+  return RESOLUTIONS.find((resolution) => RESOLUTION_SHORT_SIDES[resolution] === shortSide);
+}
+
+function completedVideoResolution(sources) {
+  const normalize = (value) => (typeof value === "string" ? value.replace(/\s+/g, "").toLowerCase() : "");
+  const reportedResolutions = sources.map((source) => normalize(source.resolution));
+  const explicit = reportedResolutions.find((value) => RESOLUTIONS.includes(value));
+  if (explicit) return explicit;
+  for (const value of [...reportedResolutions, ...sources.map((source) => normalize(source.size))]) {
+    const resolution = RESOLUTIONS.includes(value) ? value : videoResolutionFromReportedPixels(value);
+    if (resolution) return resolution;
+  }
+  for (const { width, height } of sources) {
+    if ((typeof width !== "number" && typeof width !== "string") || (typeof height !== "number" && typeof height !== "string")) continue;
+    const resolution = videoResolutionFromReportedPixels(`${String(width).trim()}x${String(height).trim()}`);
+    if (resolution) return resolution;
+  }
 }
 
 function plainObject(value) {
@@ -84,6 +122,8 @@ function referenceType(field) {
 
 const VIDEO_DURATION_BOUNDS = [1, 3600];
 const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+const VIDEO_ASPECT_RATIO_FIELDS = ["aspect_ratio", "ratio"];
+const VIDEO_ASPECT_RATIO_PATTERN = /^(auto|[1-9][0-9]*:[1-9][0-9]*)$/;
 
 function videoReferenceFieldSchema(type, title) {
   const names = Object.keys(REFERENCE_TYPES).filter((field) => REFERENCE_TYPES[field] === type);
@@ -96,6 +136,8 @@ const VIDEO_OUTBOUND_OPTIONS = {
   resolutionCase: { type: "string", title: { en: "Upstream resolution case", zh: "上游分辨率大小写" }, enum: ["preserve", "lower", "upper"] },
   submitFormat: { type: "string", title: { en: "Upstream submit format", zh: "上游提交格式" }, enum: ["auto", "json", "multipart"] },
   durationField: { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: ["seconds", "duration"] },
+  aspectRatioField: { type: "string", title: { en: "Upstream aspect ratio field", zh: "上游宽高比字段" }, enum: VIDEO_ASPECT_RATIO_FIELDS },
+  autoAspectRatioMode: { type: "string", title: { en: "Upstream automatic aspect ratio", zh: "上游自动宽高比" }, enum: ["send", "omit"] },
 };
 
 const VIDEO_AUDIO_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}(\[\])?$/;
@@ -145,6 +187,7 @@ function videoChannelConfig(models, { imageOnly = false, capabilities, resolutio
   const count = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
   const [minimum, maximum] = VIDEO_DURATION_BOUNDS;
   const duration = { type: "integer", minimum, maximum };
+  const aspectRatio = { type: "string", pattern: VIDEO_ASPECT_RATIO_PATTERN.source, examples: ["16:9", "9:16", "1:1", "21:9", "auto"] };
   const outbound = videoOutboundSchema(imageOnly);
   const modelProperties = {};
   for (const model of models) {
@@ -152,6 +195,14 @@ function videoChannelConfig(models, { imageOnly = false, capabilities, resolutio
     const imageCount = { ...count, minimum: requiresImage ? 1 : 0 };
     const properties = {
       ...outbound,
+      defaultAspectRatio: { ...aspectRatio, title: { en: "Default aspect ratio", zh: "默认宽高比" } },
+      allowedAspectRatios: {
+        type: "array",
+        title: { en: "Allowed aspect ratios", zh: "允许的宽高比" },
+        items: { ...aspectRatio, title: { en: "Aspect ratio", zh: "宽高比" } },
+        minItems: 1,
+        uniqueItems: true,
+      },
       minImages: { ...imageCount, title: { en: "Minimum reference images", zh: "参考图数量下限" } },
       maxImages: { ...imageCount, title: { en: "Maximum reference images", zh: "参考图数量上限" } },
       maxReferencesByResolution: limitsByResolution(imageCount, { en: "Maximum references by resolution", zh: "按分辨率设置参考素材数量上限" }),
@@ -406,6 +457,145 @@ function videoSubmitSize({ sizeMode, resolutionCase }, resolution, dimensions, d
   return size;
 }
 
+function videoAspectRatioFields(source) {
+  const fields = {};
+  for (const key of VIDEO_ASPECT_RATIO_FIELDS) {
+    if (source?.[key] !== undefined) fields[key] = source[key];
+  }
+  return fields;
+}
+
+function parseVideoAspectRatio(value) {
+  if (typeof value !== "string" || value.trim() !== value || !VIDEO_ASPECT_RATIO_PATTERN.test(value)) return;
+  if (value === "auto") return { value, key: value };
+  const [width, height] = value.split(":").map(Number);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) return;
+  let divisor = width;
+  let remainder = height;
+  while (remainder) {
+    const next = divisor % remainder;
+    divisor = remainder;
+    remainder = next;
+  }
+  const reducedWidth = width / divisor;
+  const reducedHeight = height / divisor;
+  return { value, key: `${reducedWidth}:${reducedHeight}`, width: reducedWidth, height: reducedHeight };
+}
+
+function videoPixelAspectRatio(dimensions) {
+  const exact = parseVideoAspectRatio(dimensions.replace("x", ":"));
+  // 854 is the even-pixel approximation of 480 * 16 / 9.
+  const conventional = dimensions === "854x480" ? "16:9" : dimensions === "480x854" ? "9:16" : undefined;
+  const ratio = conventional ? parseVideoAspectRatio(conventional) : exact;
+  return { ...ratio, value: ratio.key, exactKey: exact.key };
+}
+
+function videoPixelsMatchAspectRatio(pixelRatio, ratio) {
+  return pixelRatio.key === ratio.key || pixelRatio.exactKey === ratio.key;
+}
+
+function videoPixelsForAspectRatio(dimensions, ratio, resolution, catalog) {
+  const reversed = dimensions.split("x").reverse().join("x");
+  if (videoPixelsMatchAspectRatio(videoPixelAspectRatio(dimensions), ratio)) return dimensions;
+  if (videoPixelsMatchAspectRatio(videoPixelAspectRatio(reversed), ratio)) return reversed;
+  const synthesized = catalog.synthesizePixels(resolution, ratio.width, ratio.height);
+  if (synthesized) return synthesized;
+  throw new Error("Video aspect ratio " + ratio.value + " cannot be represented by " + resolution + " pixels. Use a resolution label or omit upstream size.");
+}
+
+function videoChannelAspectRatios(options, model) {
+  const { aspectRatioField, allowedAspectRatios, defaultAspectRatio } = options;
+  if (aspectRatioField === undefined && allowedAspectRatios === undefined && defaultAspectRatio === undefined) return;
+  const allowed = [];
+  if (allowedAspectRatios !== undefined) {
+    if (!Array.isArray(allowedAspectRatios) || !allowedAspectRatios.length) throw new Error("Invalid channel allowedAspectRatios for " + model);
+    const seen = new Set();
+    for (const value of allowedAspectRatios) {
+      const ratio = parseVideoAspectRatio(value);
+      if (!ratio || seen.has(value)) throw new Error("Invalid channel allowedAspectRatios for " + model);
+      seen.add(value);
+      allowed.push(ratio);
+    }
+  }
+  const defaultRatio = parseVideoAspectRatio(defaultAspectRatio);
+  if (defaultAspectRatio !== undefined && !defaultRatio) throw new Error("Invalid channel defaultAspectRatio for " + model);
+  if (defaultRatio && allowed.length && !allowed.some((item) => item.key === defaultRatio.key))
+    throw new Error("Invalid channel defaultAspectRatio for " + model + ": defaultAspectRatio must be listed in allowedAspectRatios");
+  return { allowed, defaultRatio };
+}
+
+function requestedVideoAspectRatio(sources) {
+  let requested;
+  let field;
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(videoAspectRatioFields(source))) {
+      const ratio = parseVideoAspectRatio(value);
+      if (!ratio) throw new Error(key + ' must be "auto" or an aspect ratio with positive integers in W:H format');
+      if (requested && requested.key !== ratio.key) throw new Error("Video aspect ratio fields must match");
+      requested ??= ratio;
+      field ??= key;
+    }
+  }
+  return { requested, field };
+}
+
+function videoSubmitFrame(options, model, source, { resolution, dimensions, requestedSizes, defaultSize }, catalog) {
+  const size = videoSubmitSize(options, resolution, dimensions ?? catalog.dimensions[resolution], defaultSize);
+  const channel = videoChannelAspectRatios(options, model);
+  const { aspectRatioField, autoAspectRatioMode } = options;
+  const sources = [source, plainObject(source.metadata)];
+  const autoDisabled = `Video aspect ratio "auto" must be enabled in allowedAspectRatios or defaultAspectRatio for ${model}`;
+  if (!channel) {
+    if (autoAspectRatioMode !== undefined && sources.some((entry) => VIDEO_ASPECT_RATIO_FIELDS.some((key) => entry?.[key] === "auto"))) {
+      throw new Error(autoDisabled);
+    }
+    return { size, aspectRatioConfigured: false, ratioFields: {} };
+  }
+  const { requested, field } = requestedVideoAspectRatio(sources);
+  const { allowed, defaultRatio } = channel;
+  const requestsAuto = requested?.key === "auto";
+  if (requestsAuto && defaultRatio?.key !== "auto" && !allowed.some((item) => item.key === "auto")) {
+    throw new Error(autoDisabled);
+  }
+  let pixels;
+  let requestedResolution;
+  for (const requestedSize of requestedSizes) {
+    if (!requestedSize.resolution) throw new Error("Unsupported video pixel dimensions: " + requestedSize.dimensions);
+    if (requestedSize.resolution !== resolution) {
+      const subject = requestedSize.dimensions ? "Requested pixel dimensions" : "Requested video resolution labels";
+      throw new Error(subject + " must match the chosen resolution " + resolution);
+    }
+    if (!requestedSize.dimensions) {
+      requestedResolution = requestedSize.resolution;
+      continue;
+    }
+    if (pixels && pixels !== requestedSize.dimensions) throw new Error("Requested pixel dimensions must match each other");
+    pixels = requestedSize.dimensions;
+  }
+  const pixelRatio = pixels ? videoPixelAspectRatio(pixels) : undefined;
+  const sendsPixels = size !== undefined && size.toLowerCase() !== resolution;
+  const explicitRatio = requestsAuto && pixelRatio ? pixelRatio : requested;
+  const selected = explicitRatio ?? pixelRatio ?? defaultRatio ?? (sendsPixels ? videoPixelAspectRatio(size) : undefined);
+  const allowedRatio =
+    allowed.find((item) => item.value === selected?.value) ?? allowed.find((item) => item.key === selected?.key || item.key === selected?.exactKey);
+  const ratio = allowedRatio ?? selected;
+  if (ratio && pixelRatio && !videoPixelsMatchAspectRatio(pixelRatio, ratio)) throw new Error("Video aspect ratio must match the requested pixel dimensions");
+  if (allowed.length && !allowedRatio) {
+    throw new Error("Channel allowedAspectRatios for " + model + " requires one of " + allowed.map((item) => item.value).join(", "));
+  }
+  if (ratio?.key === "auto") {
+    if (options.sizeMode === "pixels" && requestedResolution) {
+      throw new Error(`Video aspect ratio "auto" cannot be represented by ${resolution} pixels. Use sizeMode "resolution" or "omit".`);
+    }
+    const outputSize = sendsPixels ? requestedResolution && videoSubmitSize(options, resolution, undefined, requestedResolution) : size;
+    const ratioField = aspectRatioField ?? field ?? "aspect_ratio";
+    return { size: outputSize, aspectRatioConfigured: true, ratioFields: autoAspectRatioMode === "omit" ? {} : { [ratioField]: ratio.value } };
+  }
+  const outputSize = sendsPixels && ratio ? (pixels ?? videoPixelsForAspectRatio(size, ratio, resolution, catalog)) : size;
+  const ratioField = aspectRatioField ?? (!sendsPixels ? (field ?? "aspect_ratio") : undefined);
+  return { size: outputSize, aspectRatioConfigured: true, ratioFields: ratioField && ratio ? { [ratioField]: ratio.value } : {} };
+}
+
 function validateNoVideoFileReferences(value) {
   const pending = [value];
   while (pending.length) {
@@ -492,6 +682,10 @@ function responseVideoURLs(body) {
     metadata: body?.metadata?.url,
     topLevel: [body?.video_url, body?.output_url, body?.url],
   };
+}
+
+function videoCompletionSources(body) {
+  return [body.output, body.result, body.video, body].filter((source) => source && typeof source === "object" && !Array.isArray(source));
 }
 
 function firstVideoHttpURL(...values) {
@@ -744,7 +938,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.16",
+  version: "2.0.17",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -783,12 +977,6 @@ function apiRoot(ctx) {
   return ctx.baseUrl + (viaGateway(ctx) ? "/video-generation" : "");
 }
 
-function normalizedVideoSize(value, defaultResolution) {
-  if (value !== undefined && typeof value !== "string") return undefined;
-  const raw = value?.replace(/\s+/g, "");
-  return raw ? parseVideoSize(raw) : { resolution: defaultResolution };
-}
-
 function requestDuration(req, profile) {
   if (!profile.seconds) return;
   const value = req.duration === "" ? req.seconds : (req.duration ?? req.seconds);
@@ -812,11 +1000,30 @@ function generationInput(req) {
 }
 
 function requestVideoSize(source, defaultResolution) {
-  const requested = [source.resolution, source.size, plainObject(source.metadata)?.resolution].find((value) => value !== undefined && value !== "");
-  const output = normalizedVideoSize(requested, defaultResolution);
-  if (!output?.resolution) throw new Error("unsupported video resolution");
-  const size = output.dimensions || requested === source.size ? output : normalizedVideoSize(source.size);
-  return { resolution: output.resolution, dimensions: size?.resolution === output.resolution ? size.dimensions : undefined };
+  const metadataResolution = plainObject(source.metadata)?.resolution;
+  const sizeFields = {};
+  const requestedSizes = [];
+  let preferred;
+  let size;
+  for (const [field, value] of Object.entries({ resolution: source.resolution, size: source.size, metadataResolution })) {
+    if (value === undefined || value === "") continue;
+    const raw = typeof value === "string" ? value.replace(/\s+/g, "").toLowerCase() : undefined;
+    const parsed = parseVideoSize(raw);
+    if (!preferred) {
+      if (raw === undefined || (raw && !parsed)) throw new Error("unsupported video resolution");
+      preferred = parsed ?? { resolution: defaultResolution };
+      // A whitespace-only preferred field selects the model default under the legacy precedence.
+      sizeFields[field] = raw || value;
+    }
+    if (parsed || (raw && /^[0-9]+x[0-9]+$/.test(raw))) {
+      sizeFields[field] = raw;
+      requestedSizes.push(parsed ?? { dimensions: raw });
+    }
+    if (field === "size") size = parsed;
+  }
+  const resolution = preferred?.resolution ?? defaultResolution;
+  const dimensions = preferred?.dimensions ?? (size?.resolution === resolution ? size.dimensions : undefined);
+  return { resolution, dimensions, requestedSizes, sizeFields };
 }
 
 function normalizeRequest(req, model, mappedModel) {
@@ -826,7 +1033,8 @@ function normalizeRequest(req, model, mappedModel) {
   if (!profile) throw new Error("unsupported video generation model");
   const { prompt, images } = generationInput(source);
   const metadata = plainObject(source.metadata);
-  const { resolution, dimensions } = requestVideoSize(source, profile.defaultResolution);
+  const frame = requestVideoSize(source, profile.defaultResolution);
+  const { resolution } = frame;
   if (profile.family === "veo" && source.quality !== undefined) {
     const quality = typeof source.quality === "string" ? source.quality.trim().toLowerCase() || resolution : null;
     if (!RESOLUTIONS.includes(quality)) throw new Error(canonical + " quality must be one of " + RESOLUTIONS.join(", "));
@@ -835,18 +1043,15 @@ function normalizeRequest(req, model, mappedModel) {
   const facts = usageFacts(profile, resolution, requestDuration(source, profile));
   const body = { model: resolveUpstreamModel(mappedModel, canonical), prompt };
   if (facts.seconds !== undefined) body.seconds = facts.seconds;
-  body.size = profile.family === "h3" ? resolution.toUpperCase() : resolution;
   if (facts.quality) body.quality = facts.quality;
   if (images.length) body.images = images;
-  for (const key of ["aspect_ratio", "ratio", "seed"]) {
-    if (source[key] !== undefined) body[key] = source[key];
-    else if (metadata && metadata[key] !== undefined) body[key] = metadata[key];
-  }
+  const seed = source.seed !== undefined ? source.seed : metadata?.seed;
+  if (seed !== undefined) body.seed = seed;
   return {
     model: canonical,
     body,
     facts,
-    dimensions,
+    frame,
     action: images.length ? "image_to_video" : "text_to_video",
   };
 }
@@ -854,8 +1059,11 @@ function normalizeRequest(req, model, mappedModel) {
 function submitIntent(req, model, mappedModel) {
   const request = normalizeRequest(req, model, mappedModel);
   if (PROFILES[request.model].requiresImage) validateVideoMinimumImages(model, 1, request.body.images?.length ?? 0);
-  // Keep explicit width and height through decoding for channels that submit pixels.
-  if (request.dimensions) request.body.size = request.dimensions;
+  const { metadataResolution, ...sizeFields } = request.frame.sizeFields;
+  Object.assign(request.body, sizeFields, videoAspectRatioFields(req));
+  const metadataFields = videoAspectRatioFields(plainObject(req.metadata));
+  if (metadataResolution !== undefined) metadataFields.resolution = metadataResolution;
+  if (Object.keys(metadataFields).length) request.body.metadata = metadataFields;
   return { kind: "submit", model: request.model, modelVariant: request.facts.resolution, action: request.action, requestBody: request.body };
 }
 
@@ -878,15 +1086,6 @@ function completedSeconds(sources, limits) {
       if (typeof value !== "number" && typeof value !== "string") continue;
       const seconds = Number(value);
       if (videoSecondsInRange(seconds, limits)) return seconds;
-    }
-  }
-}
-
-function completedResolution(sources) {
-  for (const field of ["resolution", "size"]) {
-    for (const source of sources) {
-      const resolution = normalizedVideoSize(source[field])?.resolution;
-      if (resolution) return resolution;
     }
   }
 }
@@ -936,9 +1135,10 @@ function jsonReferenceImages(images, files) {
 }
 
 export function buildSubmitRequest(ctx) {
-  const { model, body: normalizedBody, facts, dimensions, action } = normalizeRequest(ctx.requestBody, selectPublicModel(ctx.model), ctx.upstreamModel);
-  const { resolution } = facts;
-  const { seconds: requested, size: defaultSize, images = [], ...body } = normalizedBody;
+  const source = plainObject(ctx.requestBody) ?? {};
+  const { model, body: normalizedBody, frame, action } = normalizeRequest(source, selectPublicModel(ctx.model), ctx.upstreamModel);
+  const { resolution, dimensions, requestedSizes } = frame;
+  const { seconds: requested, images = [], ...body } = normalizedBody;
   const files = viaGateway(ctx) ? [] : (ctx.files ?? []);
   const references = files.length ? images.filter((image) => typeof image === "string" && image.trim()) : images;
   const profile = PROFILES[model];
@@ -950,7 +1150,16 @@ export function buildSubmitRequest(ctx) {
     ([min, max]) =>
       min === max ? model + " duration must be " + min + " seconds" : "Video duration must be an integer between " + min + " and " + max + " seconds"
   );
-  const size = videoSubmitSize(options, resolution, dimensions ?? RESOLUTION_DIMENSIONS[resolution], profile.omitUpstreamSize ? undefined : defaultSize);
+  const defaultSize = profile.omitUpstreamSize ? undefined : profile.family === "h3" ? resolution.toUpperCase() : resolution;
+  const { size, aspectRatioConfigured, ratioFields } = videoSubmitFrame(
+    options,
+    model,
+    source,
+    { resolution, dimensions, requestedSizes, defaultSize },
+    VIDEO_RESOLUTION_CATALOG
+  );
+  if (aspectRatioConfigured) Object.assign(body, ratioFields);
+  else Object.assign(body, videoAspectRatioFields(plainObject(source.metadata)), videoAspectRatioFields(source));
   const sizeField = options.sizeField ?? "size";
   if (size !== undefined) body[sizeField] = size;
   const durationField = options.durationField ?? "seconds";
@@ -1041,9 +1250,9 @@ export function extractUsageOnComplete(task, _taskResult, body) {
   const model = canonicalModel(task?.model || task?.upstreamModel);
   if (!model || !plainObject(body)) return null;
   const profile = PROFILES[model];
-  const sources = [body.output, body.result, body.video, body].filter(plainObject);
+  const sources = videoCompletionSources(body);
   const seconds = profile.seconds && completedSeconds(sources, task?.state?.durationRange ?? profile.seconds);
-  const facts = usageFacts(profile, completedResolution(sources), seconds);
+  const facts = usageFacts(profile, completedVideoResolution(sources), seconds);
   return Object.keys(facts).length ? facts : null;
 }
 

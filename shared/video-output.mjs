@@ -11,6 +11,10 @@ export function responseVideoURLs(body) {
   };
 }
 
+export function videoCompletionSources(body) {
+  return [body.output, body.result, body.video, body].filter((source) => source && typeof source === "object" && !Array.isArray(source));
+}
+
 export function firstVideoHttpURL(...values) {
   // MoeJS has no URL constructor. Accept absolute media URLs without userinfo or fragments.
   for (const value of values) {

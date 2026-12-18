@@ -153,7 +153,7 @@ for (const key of keys) {
     const body = surfaces.responses(value, "happywan").requestBody;
     const multiImage = surfaces.responses({ ...value, input: [...value.input, { type: "input_image", image_url: second }] }, "happywan").requestBody;
     if (isOpenAI) {
-      assert.deepEqual(body, { model: "happywan", prompt: "first\nsecond", seconds: 7, size: "1280x720", input_reference: image });
+      assert.deepEqual(body, { model: "happywan", prompt: "first\nsecond", seconds: 7, input_reference: image });
       assert.deepEqual(multiImage.input_reference, [image, second]);
     } else {
       assert.equal(body.prompt, "explicit");
@@ -493,6 +493,8 @@ for (const key of keys) {
     const configEnums = {
       sizeMode: ["omit", "pixels", "resolution"],
       sizeField: ["resolution", "size"],
+      aspectRatioField: ["aspect_ratio", "ratio"],
+      autoAspectRatioMode: ["omit", "send"],
       resolutionCase: ["lower", "preserve", "upper"],
       submitFormat: ["auto", "json", "multipart"],
       imageFormat: referenceFormats,
@@ -513,12 +515,23 @@ for (const key of keys) {
     for (const [model, { properties }] of Object.entries(settings)) {
       const hasDuration = isOpenAI || model === "minimax-h3" || model.startsWith("seedance-");
       const durationFields = hasDuration ? ["durationField", ...durationLimits, "allowedSeconds", "maxSecondsByResolution"] : [];
-      const modelFields = outputFields.concat(referenceLimits, durationFields);
+      const modelFields = outputFields.concat(referenceLimits, durationFields, ["allowedAspectRatios", "defaultAspectRatio"]);
       assert.deepEqual(Object.keys(properties).sort(), modelFields.sort(), model);
       for (const [field, values] of Object.entries(configEnums)) {
         assert.deepEqual([...properties[field].enum].sort(), values, `${model}.${field}`);
       }
       if (isOpenAI) assert.deepEqual(properties.audioField, defaults.audioField, `${model}.audioField`);
+      const { type: listType, minItems: minRatios, uniqueItems: uniqueRatios, items: allowedRatioSchema } = properties.allowedAspectRatios;
+      assert.deepEqual([listType, minRatios, uniqueRatios], ["array", 1, true], model);
+      const ratioSchema = properties.defaultAspectRatio;
+      assert.equal(ratioSchema.type, "string", model);
+      assert.equal(allowedRatioSchema.type, ratioSchema.type, model);
+      assert.equal(allowedRatioSchema.pattern, ratioSchema.pattern, model);
+      const ratioPattern = new RegExp(ratioSchema.pattern);
+      for (const ratio of ["1:1", "16:9", "5:3", "21:9", "32:9", "auto"]) assert.match(ratio, ratioPattern, model);
+      for (const ratio of ["0:1", "1:0", "-1:1", "1.5:2", "1/1", "21:9:1", "wide", "AUTO", " auto", "auto ", "auto\n"]) {
+        assert.doesNotMatch(ratio, ratioPattern, model);
+      }
       const countLimits = { type: "integer", minimum: Number(model === requiresImage), maximum: Number.MAX_SAFE_INTEGER };
       for (const field of ["minImages", "maxImages", ...(isOpenAI ? ["maxReferences"] : [])]) {
         const { type, minimum, maximum } = properties[field];
@@ -659,12 +672,14 @@ for (const key of keys) {
     const model = "veo-3.1";
     const input = { prompt: "p", size: "2160x3840", ...(isOpenAI ? {} : { quality: "4K" }) };
     const { modelVariant, requestBody } = surfaces.video(input, model);
-    const config = { defaults: { sizeMode: "resolution", sizeField: "resolution", resolutionCase: "upper", submitFormat: "multipart" } };
+    const config = {
+      defaults: { sizeMode: "resolution", sizeField: "resolution", resolutionCase: "upper", submitFormat: "multipart", autoAspectRatioMode: "omit" },
+    };
     const ctx = { ...upstream, model, requestBody, config };
     const multipart = plugin.buildSubmitRequest(ctx);
     assert.equal(multipart.bodyType, "multipart");
     assert.ok(multipart.parts.some(({ name, value }) => name === "resolution" && value === "4K"));
-    const options = { resolutionCase: "preserve", submitFormat: "json" };
+    const options = { aspectRatioField: "aspect_ratio", resolutionCase: "preserve", submitFormat: "json" };
     const override = { ...config, models: { [model]: options } };
     const { body } = plugin.buildSubmitRequest({ ...ctx, config: override });
     assert.equal(body.resolution, "4k");
@@ -674,6 +689,8 @@ for (const key of keys) {
     for (const [field, value] of [
       ["sizeMode", "automatic"],
       ["sizeField", "prompt"],
+      ["aspectRatioField", "prompt"],
+      ["autoAspectRatioMode", "automatic"],
       ["resolutionCase", "title"],
       ["submitFormat", "form"],
     ]) {
@@ -685,6 +702,250 @@ for (const key of keys) {
       const overrides = { [model]: { ...options, [field]: options[field] ?? config.defaults[field] } };
       assert.equal(plugin.buildSubmitRequest({ ...ctx, config: { defaults, models: overrides } }).body.resolution, "4k");
     }
+  });
+
+  test(`${key} sends or omits aspect ratios across decoded requests without changing billing`, () => {
+    const model = "seedance-2.0";
+    const file = { field: "input_reference", ref: "request_file:input_reference", filename: "frame.png", mimeType: "image/png", size: 4096 };
+    const defaults = { aspectRatioField: "aspect_ratio", autoAspectRatioMode: "omit", sizeMode: "resolution" };
+    for (const [ratio, expected, override] of [
+      ["7:3", "21:9", {}],
+      ["auto", "auto", { autoAspectRatioMode: "send" }],
+      ["auto", undefined, {}],
+    ]) {
+      const canonicalRatio = ratio === "7:3" ? "21:9" : ratio;
+      const cases = {
+        video: { ratio },
+        responses: { metadata: { aspect_ratio: ratio, ...(isOpenAI ? { note: "keep" } : { seed: 0 }) } },
+        multipart: { ratio, metadata: { aspect_ratio: canonicalRatio, note: "keep" } },
+        native: { aspect_ratio: ratio },
+      };
+      const modelOptions = { aspectRatioField: "ratio", allowedAspectRatios: ["1:1", "21:9", "auto"], defaultAspectRatio: "1:1", ...override };
+      const config = { defaults, models: { [model]: modelOptions } };
+      for (const [surface, decode] of Object.entries(surfaces)) {
+        const label = `${surface}: ${ratio} -> ${expected}`;
+        const multipart = surface === "multipart";
+        const files = multipart ? [file] : [];
+        const { requestBody, modelVariant } = decode({ prompt: "p", size: "1080p", seconds: 5, ...cases[surface] }, model, files);
+        const ctx = { ...upstream, model, requestBody, files, config };
+        const request = plugin.buildSubmitRequest(ctx);
+        if (multipart) {
+          assert.equal(request.bodyType, "multipart", label);
+          assert.equal(request.parts.find(({ fileRef }) => fileRef === file.ref)?.name, file.field, label);
+          if (isOpenAI) assert.equal(request.parts.find(({ name }) => name === "metadata")?.value, '{"note":"keep"}', label);
+        }
+        const fields = multipart ? request.parts.map(({ name, value }) => [name, value]) : Object.entries(request.body);
+        assert.deepEqual(
+          fields.filter(([name]) => ["size", "resolution", "ratio", "aspect_ratio"].includes(name)).sort(),
+          expected === undefined
+            ? [["size", "1080p"]]
+            : [
+                ["ratio", expected],
+                ["size", "1080p"],
+              ],
+          label
+        );
+        if (surface === "responses") {
+          if (isOpenAI) assert.deepEqual(request.body.metadata, { note: "keep" }, label);
+          else assert.equal(request.body.seed, 0, label);
+        }
+        assert.equal(modelVariant, "1080p", label);
+        assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, resolution: "1080p" }, label);
+      }
+    }
+  });
+
+  test(`${key} preserves an explicit tier when selecting automatic aspect ratio across decoded requests`, () => {
+    const model = "seedance-2.0";
+    const file = { field: "input_reference", ref: "request_file:input_reference", filename: "frame.png", mimeType: "image/png", size: 4096 };
+    const defaults = { sizeField: "resolution", resolutionCase: "upper" };
+    const config = { defaults, models: { [model]: { defaultAspectRatio: "auto" } } };
+    for (const [surface, decode] of Object.entries(surfaces)) {
+      const files = surface === "multipart" ? [file] : [];
+      const field = surface === "responses" ? "size" : "resolution";
+      for (const [input, tier, expected] of [
+        [{ [field]: "4k" }, "4k", "4K"],
+        [{}, "720p", isOpenAI ? undefined : "720P"],
+      ]) {
+        const { requestBody, modelVariant } = decode({ prompt: "p", ...input }, model, files);
+        const ctx = { ...upstream, model, requestBody, files, config };
+        const request = plugin.buildSubmitRequest(ctx);
+        const fields = files.length ? request.parts.map(({ name, value }) => [name, value]) : Object.entries(request.body);
+        const label = `${surface}: ${JSON.stringify(input)}`;
+        const frame = fields.filter(([name]) => ["size", "resolution", "aspect_ratio"].includes(name)).sort();
+        assert.deepEqual(
+          frame,
+          expected === undefined
+            ? [["aspect_ratio", "auto"]]
+            : [
+                ["aspect_ratio", "auto"],
+                ["resolution", expected],
+              ],
+          label
+        );
+        assert.equal(modelVariant, tier, label);
+        assert.deepEqual(plugin.extractUsage(ctx), { seconds: 5, resolution: tier }, label);
+        if (input[field]) {
+          const pixels = { ...config, defaults: { ...defaults, sizeMode: "pixels" } };
+          assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: pixels }), /auto.*resolution.*omit/i, label);
+        }
+      }
+    }
+  });
+
+  if (!isOpenAI) {
+    test("video-generation reconciles tier and dimension aliases when aspect ratios are enabled", () => {
+      const model = "seedance-2.0";
+      const config = { defaults: { sizeMode: "pixels" }, models: { [model]: { defaultAspectRatio: "auto" } } };
+      for (const [surface, decode] of Object.entries(surfaces)) {
+        const vertical = decode({ prompt: "p", resolution: "720p", metadata: { resolution: "720x1280" } }, model);
+        const ctx = { ...upstream, model, requestBody: vertical.requestBody };
+        assert.equal(vertical.modelVariant, "720p", surface);
+        assert.equal(plugin.buildSubmitRequest(ctx).body.size, "720p", surface);
+        assert.equal(plugin.buildSubmitRequest({ ...ctx, config }).body.size, "720x1280", surface);
+        assert.deepEqual(plugin.extractUsage({ ...ctx, config }), { seconds: 5, resolution: "720p" }, surface);
+        const sameTier = decode({ prompt: "p", resolution: "720P", size: "720p", metadata: { resolution: "720p" } }, model);
+        const tiers = plugin.buildSubmitRequest({ ...ctx, requestBody: sameTier.requestBody, config: { ...config, defaults: { sizeMode: "resolution" } } });
+        assert.equal(tiers.body.size, "720p", surface);
+        assert.equal(tiers.body.aspect_ratio, "auto", surface);
+
+        for (const [input, tier] of [
+          [{ resolution: "720p", size: "1080p" }, "720p"],
+          [{ resolution: "720p", metadata: { resolution: "1080p" } }, "720p"],
+          [{ resolution: "720p", size: "1080x1920" }, "720p"],
+          [{ resolution: "1920x1080", size: "1280x720" }, "1080p"],
+          [{ resolution: "1280x720", size: "720x1280" }, "720p"],
+        ]) {
+          const { requestBody } = decode({ prompt: "p", ...input }, model);
+          const conflicting = { ...ctx, requestBody };
+          assert.equal(plugin.buildSubmitRequest(conflicting).body.size, tier, surface);
+          for (const sizeMode of ["pixels", "resolution", "omit"]) {
+            assert.throws(
+              () => plugin.buildSubmitRequest({ ...conflicting, config: { ...config, defaults: { sizeMode } } }),
+              /resolution labels|pixel dimensions/i,
+              `${surface}: ${JSON.stringify(input)} (${sizeMode})`
+            );
+          }
+        }
+      }
+    });
+  }
+
+  test(`${key} infers an aspect ratio from explicit pixels before applying a model default`, () => {
+    const model = "seedance-2.0";
+    const config = {
+      defaults: { aspectRatioField: "aspect_ratio", sizeMode: "resolution" },
+      models: { [model]: { allowedAspectRatios: ["1:1", "16:9", "9:16", "5:3", "3:5"], defaultAspectRatio: "1:1" } },
+    };
+    for (const [input, resolution, expected] of [
+      [{ size: "854x480" }, "480p", "16:9"],
+      [{ resolution: "480x854" }, "480p", "9:16"],
+      [{ size: "1280x768", resolution: "768p" }, "768p", "5:3"],
+      [{ size: "768x1280", aspect_ratio: "3:5" }, "768p", "3:5"],
+      [{ resolution: "1080p" }, "1080p", "1:1"],
+      [{}, "720p", "1:1"],
+    ]) {
+      const { requestBody } = surfaces.video({ prompt: "p", ...input }, model);
+      const { body } = plugin.buildSubmitRequest({ ...upstream, model, requestBody, config });
+      assert.equal(body.aspect_ratio, expected, JSON.stringify(input));
+      assert.equal(body.size, resolution, JSON.stringify(input));
+      assert.equal(Object.hasOwn(body, "ratio"), false, JSON.stringify(input));
+    }
+    const { requestBody } = surfaces.video({ prompt: "p", size: "1280x720" }, model);
+    const fieldOnly = { defaults: { aspectRatioField: "ratio" } };
+    assert.equal(plugin.buildSubmitRequest({ ...upstream, model, requestBody, config: fieldOnly }).body.ratio, "16:9");
+  });
+
+  test(`${key} uses pixel sizes or an implicit ratio field when no ratio output name is configured`, () => {
+    const model = "seedance-2.0";
+    for (const [defaults, options, input, expected] of [
+      [{ sizeMode: "pixels" }, { allowedAspectRatios: ["16:9"] }, {}, { size: "1280x720" }],
+      [{ sizeMode: "pixels" }, { defaultAspectRatio: "9:16" }, {}, { size: "720x1280" }],
+      [{ sizeMode: "pixels" }, { defaultAspectRatio: "21:9" }, {}, { size: "1680x720" }],
+      [{ sizeMode: "omit" }, { defaultAspectRatio: "1:1" }, {}, { aspect_ratio: "1:1" }],
+      [{ sizeMode: "resolution" }, { allowedAspectRatios: ["1:1"] }, { ratio: "1:1" }, { size: "720p", ratio: "1:1" }],
+      [{}, { defaultAspectRatio: "auto" }, {}, { ...(isOpenAI ? {} : { size: "720p" }), aspect_ratio: "auto" }],
+      [{ sizeMode: "pixels" }, { defaultAspectRatio: "auto" }, {}, { aspect_ratio: "auto" }],
+      [{ sizeMode: "pixels", autoAspectRatioMode: "omit" }, { defaultAspectRatio: "auto" }, {}, {}],
+      [{ sizeMode: "omit" }, { allowedAspectRatios: ["auto"] }, { ratio: "auto" }, { ratio: "auto" }],
+      [{ sizeMode: "omit" }, { allowedAspectRatios: ["auto"] }, { ratio: "auto", size: "1080p" }, { ratio: "auto" }],
+      [{ sizeMode: "omit", autoAspectRatioMode: "send" }, { defaultAspectRatio: "auto", autoAspectRatioMode: "omit" }, {}, {}],
+      [{ sizeMode: "pixels", autoAspectRatioMode: "omit" }, { defaultAspectRatio: "auto" }, { ratio: "9:16" }, { size: "720x1280" }],
+      [{ sizeMode: "resolution" }, { defaultAspectRatio: "auto" }, { size: "720x1280" }, { size: "720p", aspect_ratio: "9:16" }],
+      [
+        { sizeMode: "pixels", autoAspectRatioMode: "omit" },
+        { allowedAspectRatios: ["auto", "9:16"] },
+        { ratio: "auto", size: "720x1280" },
+        { size: "720x1280" },
+      ],
+    ]) {
+      const config = { defaults, models: { [model]: options } };
+      const { requestBody } = surfaces.video({ prompt: "p", ...input }, model);
+      const { body } = plugin.buildSubmitRequest({ ...upstream, model, requestBody, config });
+      assert.deepEqual(body, { model: upstream.upstreamModel, prompt: "p", seconds: 5, ...expected }, JSON.stringify({ defaults, options, input }));
+    }
+  });
+
+  test(`${key} rejects aspect-ratio conflicts and invalid channel limits before submission`, () => {
+    const model = "seedance-2.0";
+    const defaults = { aspectRatioField: "aspect_ratio", sizeMode: "resolution" };
+    for (const [input, options, message] of [
+      [{ ratio: "1:1", metadata: { aspect_ratio: "21:9" } }, {}, /aspect.?ratio|ratio/i],
+      [{ aspect_ratio: "1:1", size: "720x1280" }, {}, /aspect.?ratio|ratio/i],
+      [{ aspect_ratio: "2:0" }, {}, /aspect.?ratio/i],
+      [{ ratio: "21:9" }, { allowedAspectRatios: ["1:1"] }, /allowedAspectRatios|not allowed/i],
+      [{ size: "720x1280" }, { allowedAspectRatios: ["16:9"] }, /allowedAspectRatios|not allowed/i],
+      [{}, { allowedAspectRatios: ["16:9"] }, /aspect.?ratio/i],
+      [{}, { allowedAspectRatios: [] }, /allowedAspectRatios/i],
+      [{}, { allowedAspectRatios: ["1:1", "1:1"] }, /allowedAspectRatios/i],
+      [{}, { allowedAspectRatios: ["0:1"] }, /allowedAspectRatios/i],
+      [{}, { allowedAspectRatios: ["21:9"], defaultAspectRatio: "1:1" }, /defaultAspectRatio/i],
+      [{ ratio: "auto" }, {}, /aspect.?ratio|auto/i],
+      [{ ratio: "auto", size: "720x1280" }, {}, /aspect.?ratio|auto/i],
+      [{ ratio: "auto" }, { allowedAspectRatios: ["1:1"] }, /allowedAspectRatios|not allowed/i],
+      [{ ratio: "1:1" }, { allowedAspectRatios: ["auto"], defaultAspectRatio: "auto" }, /allowedAspectRatios|not allowed/i],
+      [{ ratio: "auto", size: "720x1280" }, { allowedAspectRatios: ["auto"] }, /allowedAspectRatios|not allowed/i],
+      [{ ratio: "AUTO" }, { allowedAspectRatios: ["auto"] }, /aspect.?ratio/i],
+      [{ ratio: "auto " }, { allowedAspectRatios: ["auto"] }, /aspect.?ratio/i],
+      [{ ratio: "auto", metadata: { aspect_ratio: "1:1" } }, { allowedAspectRatios: ["auto", "1:1"] }, /aspect.?ratio.*match/i],
+      [{}, { allowedAspectRatios: ["auto", "auto"] }, /allowedAspectRatios/i],
+      [{}, { allowedAspectRatios: ["AUTO"] }, /allowedAspectRatios/i],
+      [{}, { defaultAspectRatio: "AUTO" }, /defaultAspectRatio/i],
+      [{}, { allowedAspectRatios: ["21:9"], defaultAspectRatio: "auto" }, /defaultAspectRatio/i],
+    ]) {
+      const { requestBody } = surfaces.video({ prompt: "p", ...input }, model);
+      const config = { defaults, models: { [model]: options } };
+      assert.throws(() => plugin.buildSubmitRequest({ ...upstream, model, config, requestBody }), message, JSON.stringify({ input, options }));
+    }
+    const input = { prompt: "p", resolution: "720p", size: "1024x1024", ratio: "16:9" };
+    if (isOpenAI) {
+      assert.throws(() => surfaces.video(input, model), /Unsupported video size/);
+    } else {
+      const { requestBody } = surfaces.video(input, model);
+      const ctx = { ...upstream, model, requestBody };
+      assert.equal(plugin.buildSubmitRequest(ctx).body.size, "720p");
+      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { defaults } }), /pixel dimensions|unsupported video (?:size|resolution)/i);
+    }
+  });
+
+  test(`${key} preserves legacy aspect-ratio handling without ratio configuration`, () => {
+    const model = "seedance-2.0";
+    const aliases = { ratio: "upstream-specific", aspect_ratio: "auto" };
+    const { requestBody } = surfaces.video({ prompt: "p", size: "720x1280", ...aliases }, model);
+    const ctx = { ...upstream, model, requestBody };
+    for (const config of [undefined, { defaults: { sizeMode: "pixels" } }]) {
+      const { body } = plugin.buildSubmitRequest({ ...ctx, config });
+      assert.equal(body.size, isOpenAI || config ? "720x1280" : "720p");
+      assert.deepEqual(Object.fromEntries(Object.entries(body).filter(([name]) => Object.hasOwn(aliases, name))), isOpenAI ? {} : aliases);
+    }
+    const autoMode = { defaults: { autoAspectRatioMode: "omit" } };
+    const auto = surfaces.video({ prompt: "p", ratio: "auto" }, model).requestBody;
+    assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: auto, config: autoMode }), /aspect.?ratio|auto/i);
+    const numeric = surfaces.video({ prompt: "p", ratio: "1:1" }, model).requestBody;
+    assert.deepEqual(
+      plugin.buildSubmitRequest({ ...ctx, requestBody: numeric, config: autoMode }),
+      plugin.buildSubmitRequest({ ...ctx, requestBody: numeric })
+    );
   });
 
   test(`${key} distinguishes impossible image minima from requests outside a valid tier's limits`, () => {
@@ -771,6 +1032,46 @@ for (const key of keys) {
     const { body } = plugin.buildSubmitRequest({ ...upstream, model: intent.model, requestBody, config });
     assert.equal(Object.hasOwn(body, "size"), false);
     assert.equal(Object.hasOwn(body, "resolution"), false);
+    const autoConfig = { models: { "muse-video": { defaultAspectRatio: "auto" } } };
+    const automatic = plugin.buildSubmitRequest({ ...upstream, model: intent.model, requestBody, config: autoConfig });
+    assert.equal(automatic.body.aspect_ratio, "auto");
+    assert.equal(Object.hasOwn(automatic.body, "size"), false);
+  });
+
+  test(`${key} updates reserved usage from completed output dimensions and keeps the existing seconds rules`, () => {
+    const model = "seedance-2.0";
+    const config = { defaults: { sizeMode: "resolution" }, models: { [model]: { defaultAspectRatio: "auto", allowedSeconds: [5, 10] } } };
+    const { requestBody } = surfaces.video({ prompt: "p", resolution: "1080p" }, model);
+    const ctx = { ...upstream, model, config, requestBody };
+    assert.equal(plugin.buildSubmitRequest(ctx).body.size, "1080p");
+    const reserved = plugin.extractUsage(ctx);
+    assert.deepEqual(reserved, { seconds: 5, resolution: "1080p" });
+    const { state } = plugin.parseSubmitResponse(ctx, { body: { id: "upstream-task" } });
+    const task = { ...upstream, model, state };
+    const cases = [
+      [{ size: "720x720" }, { resolution: "720p" }],
+      [{ output: { size: "1680x720" } }, { resolution: "720p" }],
+      [{ result: { size: "720x1680" } }, { resolution: "720p" }],
+      [{ video: { size: "768x768" } }, { resolution: "768p" }],
+      [{ resolution: "4K", output: { size: "1680x720" } }, { resolution: "4k" }],
+      [{ resolution: "8k", result: { size: "1680x720" } }, { resolution: "720p" }],
+      [{ video: { width: 1680, height: "720" } }, { resolution: "720p" }],
+      [
+        { seconds: 6, duration: 7, output: { duration: 9, seconds: 8, resolution: "720p" } },
+        { seconds: isOpenAI ? 6 : 9, resolution: "720p" },
+      ],
+      [{ seconds: 0, duration: 8, result: { output_seconds: 7 } }, isOpenAI ? null : { seconds: 7 }],
+      [{ size: "8k", video: { width: 720 }, output: { height: 720 }, result: { size: "1000x1000" } }, null],
+      [{}, null],
+    ];
+    for (const [output, expected] of cases) {
+      const body = { status: "completed", ...output };
+      const result = plugin.parseTaskResult(task, body);
+      assert.equal(result.status, "SUCCESS");
+      const facts = plugin.extractUsageOnComplete(task, result, body);
+      assert.deepEqual(facts, expected, JSON.stringify(output));
+      assert.deepEqual({ ...reserved, ...facts }, { ...reserved, ...expected }, JSON.stringify(output));
+    }
   });
 
   for (const [name, decode] of Object.entries(surfaces)) {

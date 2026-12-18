@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.15");
+  assert.equal(plugin.meta.version, "1.0.16");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -481,7 +481,8 @@ for (const [name, decode] of Object.entries(surfaces)) {
       assert.deepEqual(plugin.extractUsageOnComplete(base, {}, request.body), { seconds: 8, resolution });
     }
     const defaultIntent = decode({ prompt: "p" });
-    assert.deepEqual(defaultIntent.requestBody, { model: base.model, prompt: "p", size: "1280x720" });
+    assert.deepEqual(defaultIntent.requestBody, { model: base.model, prompt: "p" });
+    assert.equal(plugin.buildSubmitRequest({ ...base, requestBody: defaultIntent.requestBody }).body.size, "1280x720");
     for (const seconds of [1, 3600]) assert.equal(decode({ prompt: "p", seconds }).requestBody.seconds, seconds);
     assert.equal(decode({ prompt: "p", seconds: 8, duration: 8 }).requestBody.seconds, 8);
     assert.throws(() => decode({ prompt: "p", seconds: 8, duration: 9 }), /must match/);

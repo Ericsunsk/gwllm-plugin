@@ -24,6 +24,8 @@ export function referenceType(field) {
 
 export const VIDEO_DURATION_BOUNDS = [1, 3600];
 export const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+export const VIDEO_ASPECT_RATIO_FIELDS = ["aspect_ratio", "ratio"];
+export const VIDEO_ASPECT_RATIO_PATTERN = /^(auto|[1-9][0-9]*:[1-9][0-9]*)$/;
 
 export function videoReferenceFieldSchema(type, title) {
   const names = Object.keys(REFERENCE_TYPES).filter((field) => REFERENCE_TYPES[field] === type);
@@ -36,6 +38,8 @@ export const VIDEO_OUTBOUND_OPTIONS = {
   resolutionCase: { type: "string", title: { en: "Upstream resolution case", zh: "上游分辨率大小写" }, enum: ["preserve", "lower", "upper"] },
   submitFormat: { type: "string", title: { en: "Upstream submit format", zh: "上游提交格式" }, enum: ["auto", "json", "multipart"] },
   durationField: { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: ["seconds", "duration"] },
+  aspectRatioField: { type: "string", title: { en: "Upstream aspect ratio field", zh: "上游宽高比字段" }, enum: VIDEO_ASPECT_RATIO_FIELDS },
+  autoAspectRatioMode: { type: "string", title: { en: "Upstream automatic aspect ratio", zh: "上游自动宽高比" }, enum: ["send", "omit"] },
 };
 
 export const VIDEO_AUDIO_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}(\[\])?$/;
@@ -85,6 +89,7 @@ export function videoChannelConfig(models, { imageOnly = false, capabilities, re
   const count = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
   const [minimum, maximum] = VIDEO_DURATION_BOUNDS;
   const duration = { type: "integer", minimum, maximum };
+  const aspectRatio = { type: "string", pattern: VIDEO_ASPECT_RATIO_PATTERN.source, examples: ["16:9", "9:16", "1:1", "21:9", "auto"] };
   const outbound = videoOutboundSchema(imageOnly);
   const modelProperties = {};
   for (const model of models) {
@@ -92,6 +97,14 @@ export function videoChannelConfig(models, { imageOnly = false, capabilities, re
     const imageCount = { ...count, minimum: requiresImage ? 1 : 0 };
     const properties = {
       ...outbound,
+      defaultAspectRatio: { ...aspectRatio, title: { en: "Default aspect ratio", zh: "默认宽高比" } },
+      allowedAspectRatios: {
+        type: "array",
+        title: { en: "Allowed aspect ratios", zh: "允许的宽高比" },
+        items: { ...aspectRatio, title: { en: "Aspect ratio", zh: "宽高比" } },
+        minItems: 1,
+        uniqueItems: true,
+      },
       minImages: { ...imageCount, title: { en: "Minimum reference images", zh: "参考图数量下限" } },
       maxImages: { ...imageCount, title: { en: "Maximum reference images", zh: "参考图数量上限" } },
       maxReferencesByResolution: limitsByResolution(imageCount, { en: "Maximum references by resolution", zh: "按分辨率设置参考素材数量上限" }),
@@ -344,6 +357,145 @@ export function videoSubmitSize({ sizeMode, resolutionCase }, resolution, dimens
     if (resolutionCase === "upper") return resolution.toUpperCase();
   }
   return size;
+}
+
+export function videoAspectRatioFields(source) {
+  const fields = {};
+  for (const key of VIDEO_ASPECT_RATIO_FIELDS) {
+    if (source?.[key] !== undefined) fields[key] = source[key];
+  }
+  return fields;
+}
+
+export function parseVideoAspectRatio(value) {
+  if (typeof value !== "string" || value.trim() !== value || !VIDEO_ASPECT_RATIO_PATTERN.test(value)) return;
+  if (value === "auto") return { value, key: value };
+  const [width, height] = value.split(":").map(Number);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) return;
+  let divisor = width;
+  let remainder = height;
+  while (remainder) {
+    const next = divisor % remainder;
+    divisor = remainder;
+    remainder = next;
+  }
+  const reducedWidth = width / divisor;
+  const reducedHeight = height / divisor;
+  return { value, key: `${reducedWidth}:${reducedHeight}`, width: reducedWidth, height: reducedHeight };
+}
+
+export function videoPixelAspectRatio(dimensions) {
+  const exact = parseVideoAspectRatio(dimensions.replace("x", ":"));
+  // 854 is the even-pixel approximation of 480 * 16 / 9.
+  const conventional = dimensions === "854x480" ? "16:9" : dimensions === "480x854" ? "9:16" : undefined;
+  const ratio = conventional ? parseVideoAspectRatio(conventional) : exact;
+  return { ...ratio, value: ratio.key, exactKey: exact.key };
+}
+
+export function videoPixelsMatchAspectRatio(pixelRatio, ratio) {
+  return pixelRatio.key === ratio.key || pixelRatio.exactKey === ratio.key;
+}
+
+export function videoPixelsForAspectRatio(dimensions, ratio, resolution, catalog) {
+  const reversed = dimensions.split("x").reverse().join("x");
+  if (videoPixelsMatchAspectRatio(videoPixelAspectRatio(dimensions), ratio)) return dimensions;
+  if (videoPixelsMatchAspectRatio(videoPixelAspectRatio(reversed), ratio)) return reversed;
+  const synthesized = catalog.synthesizePixels(resolution, ratio.width, ratio.height);
+  if (synthesized) return synthesized;
+  throw new Error("Video aspect ratio " + ratio.value + " cannot be represented by " + resolution + " pixels. Use a resolution label or omit upstream size.");
+}
+
+export function videoChannelAspectRatios(options, model) {
+  const { aspectRatioField, allowedAspectRatios, defaultAspectRatio } = options;
+  if (aspectRatioField === undefined && allowedAspectRatios === undefined && defaultAspectRatio === undefined) return;
+  const allowed = [];
+  if (allowedAspectRatios !== undefined) {
+    if (!Array.isArray(allowedAspectRatios) || !allowedAspectRatios.length) throw new Error("Invalid channel allowedAspectRatios for " + model);
+    const seen = new Set();
+    for (const value of allowedAspectRatios) {
+      const ratio = parseVideoAspectRatio(value);
+      if (!ratio || seen.has(value)) throw new Error("Invalid channel allowedAspectRatios for " + model);
+      seen.add(value);
+      allowed.push(ratio);
+    }
+  }
+  const defaultRatio = parseVideoAspectRatio(defaultAspectRatio);
+  if (defaultAspectRatio !== undefined && !defaultRatio) throw new Error("Invalid channel defaultAspectRatio for " + model);
+  if (defaultRatio && allowed.length && !allowed.some((item) => item.key === defaultRatio.key))
+    throw new Error("Invalid channel defaultAspectRatio for " + model + ": defaultAspectRatio must be listed in allowedAspectRatios");
+  return { allowed, defaultRatio };
+}
+
+export function requestedVideoAspectRatio(sources) {
+  let requested;
+  let field;
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(videoAspectRatioFields(source))) {
+      const ratio = parseVideoAspectRatio(value);
+      if (!ratio) throw new Error(key + ' must be "auto" or an aspect ratio with positive integers in W:H format');
+      if (requested && requested.key !== ratio.key) throw new Error("Video aspect ratio fields must match");
+      requested ??= ratio;
+      field ??= key;
+    }
+  }
+  return { requested, field };
+}
+
+export function videoSubmitFrame(options, model, source, { resolution, dimensions, requestedSizes, defaultSize }, catalog) {
+  const size = videoSubmitSize(options, resolution, dimensions ?? catalog.dimensions[resolution], defaultSize);
+  const channel = videoChannelAspectRatios(options, model);
+  const { aspectRatioField, autoAspectRatioMode } = options;
+  const sources = [source, plainObject(source.metadata)];
+  const autoDisabled = `Video aspect ratio "auto" must be enabled in allowedAspectRatios or defaultAspectRatio for ${model}`;
+  if (!channel) {
+    if (autoAspectRatioMode !== undefined && sources.some((entry) => VIDEO_ASPECT_RATIO_FIELDS.some((key) => entry?.[key] === "auto"))) {
+      throw new Error(autoDisabled);
+    }
+    return { size, aspectRatioConfigured: false, ratioFields: {} };
+  }
+  const { requested, field } = requestedVideoAspectRatio(sources);
+  const { allowed, defaultRatio } = channel;
+  const requestsAuto = requested?.key === "auto";
+  if (requestsAuto && defaultRatio?.key !== "auto" && !allowed.some((item) => item.key === "auto")) {
+    throw new Error(autoDisabled);
+  }
+  let pixels;
+  let requestedResolution;
+  for (const requestedSize of requestedSizes) {
+    if (!requestedSize.resolution) throw new Error("Unsupported video pixel dimensions: " + requestedSize.dimensions);
+    if (requestedSize.resolution !== resolution) {
+      const subject = requestedSize.dimensions ? "Requested pixel dimensions" : "Requested video resolution labels";
+      throw new Error(subject + " must match the chosen resolution " + resolution);
+    }
+    if (!requestedSize.dimensions) {
+      requestedResolution = requestedSize.resolution;
+      continue;
+    }
+    if (pixels && pixels !== requestedSize.dimensions) throw new Error("Requested pixel dimensions must match each other");
+    pixels = requestedSize.dimensions;
+  }
+  const pixelRatio = pixels ? videoPixelAspectRatio(pixels) : undefined;
+  const sendsPixels = size !== undefined && size.toLowerCase() !== resolution;
+  const explicitRatio = requestsAuto && pixelRatio ? pixelRatio : requested;
+  const selected = explicitRatio ?? pixelRatio ?? defaultRatio ?? (sendsPixels ? videoPixelAspectRatio(size) : undefined);
+  const allowedRatio =
+    allowed.find((item) => item.value === selected?.value) ?? allowed.find((item) => item.key === selected?.key || item.key === selected?.exactKey);
+  const ratio = allowedRatio ?? selected;
+  if (ratio && pixelRatio && !videoPixelsMatchAspectRatio(pixelRatio, ratio)) throw new Error("Video aspect ratio must match the requested pixel dimensions");
+  if (allowed.length && !allowedRatio) {
+    throw new Error("Channel allowedAspectRatios for " + model + " requires one of " + allowed.map((item) => item.value).join(", "));
+  }
+  if (ratio?.key === "auto") {
+    if (options.sizeMode === "pixels" && requestedResolution) {
+      throw new Error(`Video aspect ratio "auto" cannot be represented by ${resolution} pixels. Use sizeMode "resolution" or "omit".`);
+    }
+    const outputSize = sendsPixels ? requestedResolution && videoSubmitSize(options, resolution, undefined, requestedResolution) : size;
+    const ratioField = aspectRatioField ?? field ?? "aspect_ratio";
+    return { size: outputSize, aspectRatioConfigured: true, ratioFields: autoAspectRatioMode === "omit" ? {} : { [ratioField]: ratio.value } };
+  }
+  const outputSize = sendsPixels && ratio ? (pixels ?? videoPixelsForAspectRatio(size, ratio, resolution, catalog)) : size;
+  const ratioField = aspectRatioField ?? (!sendsPixels ? (field ?? "aspect_ratio") : undefined);
+  return { size: outputSize, aspectRatioConfigured: true, ratioFields: ratioField && ratio ? { [ratioField]: ratio.value } : {} };
 }
 
 export function validateNoVideoFileReferences(value) {
