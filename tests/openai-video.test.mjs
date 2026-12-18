@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.14");
+  assert.equal(plugin.meta.version, "1.0.15");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -51,13 +51,14 @@ test("channel defaults and model overrides reshape Videos and Responses JSON whi
       imageFormat: "scalar",
       videoField: "reference_videos[]",
       videoFormat: "array",
-      audioField: "audios",
+      audioField: "audio_urls",
       audioFormat: "scalar",
     },
     models: {
       [model]: {
         imageField: "reference_images[]",
         imageFormat: "array",
+        audioField: "sourceTrack",
         maxImages: 2,
         minSeconds: 6,
         maxSeconds: 8,
@@ -71,7 +72,7 @@ test("channel defaults and model overrides reshape Videos and Responses JSON whi
     "resolution": "1080P",
     "reference_images[]": [image, secondImage],
     "reference_videos[]": [video],
-    "audios": audio,
+    "sourceTrack": audio,
     metadata,
   };
   for (const surface of ["video", "responses"]) {
@@ -83,6 +84,16 @@ test("channel defaults and model overrides reshape Videos and Responses JSON whi
     assert.deepEqual(body, expected, surface);
     assert.deepEqual(plugin.extractUsage(ctx), { seconds: 7, resolution: "1080p" }, surface);
     assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { defaults: config.defaults } }), /must contain a single reference/, surface);
+  }
+});
+
+test("audio field mappings reject invalid names and collisions before building the upstream request", () => {
+  const { requestBody } = surfaces.video({ prompt: "p", audios: mediaURLs("audio", 1) });
+  const collisions = ["model", "prompt", "metadata", "seconds", "duration[]", "SIZE", "resolution", "count", "n", "stream", "images[]", "reference_videos"];
+  const invalidNames = ["__proto__", "prototype", "constructor", "__fileRef", "metadata.audio", "tracks[0]", "tracks\r\n", "a".repeat(65), "", 1, ["sound"]];
+  for (const audioField of [...collisions, ...invalidNames]) {
+    const config = { defaults: { audioField } };
+    assert.throws(() => plugin.buildSubmitRequest({ ...base, requestBody, config }), /Invalid channel audioField/, JSON.stringify(audioField));
   }
 });
 
@@ -155,7 +166,7 @@ test("forced JSON preserves normalized reference shapes across Videos and Respon
   const [video] = mediaURLs("video", 1);
   const [audio] = mediaURLs("audio", 1);
   const config = {
-    defaults: { submitFormat: "json", imageField: "reference_images[]", videoField: "videos", audioField: "reference_audios[]" },
+    defaults: { submitFormat: "json", imageField: "reference_images[]", videoField: "videos", audioField: "sound-urls[]" },
   };
   for (const [surface, input, images, audios] of [
     ["video", { "images[]": [image], "audios": [audio] }, [image], [audio]],
@@ -167,7 +178,7 @@ test("forced JSON preserves normalized reference shapes across Videos and Respon
     assert.equal(headers["Content-Type"], "application/json", surface);
     assert.deepEqual(body["reference_images[]"], images, surface);
     assert.equal(body.videos, video, surface);
-    assert.deepEqual(body["reference_audios[]"], audios, surface);
+    assert.deepEqual(body["sound-urls[]"], audios, surface);
   }
 });
 
@@ -234,6 +245,7 @@ test("channel limits can tighten defaults and invalid saved configuration fails 
     [{ imageField: "videos" }, /Invalid channel imageField for happywan/],
     [{ audioField: "audios[][]" }, /Invalid channel audioField for happywan/],
     [{ audioFormat: "object" }, /Invalid channel audioFormat for happywan/],
+    [{ audioField: "audio_urls", audioFormat: "scalar" }, /audio_urls must contain a single reference/],
     [{ maxReferences: 4 }, /total reference limit.*4/],
     [{ maxImages: -1 }, /Invalid channel maxImages for happywan/],
     [{ maxImages: "2" }, /Invalid channel maxImages for happywan/],
@@ -302,17 +314,19 @@ test("Wan channel duration endpoints replace their defaults independently", () =
 
 test("Muse channel can enable default-disabled media and still requires an image", () => {
   const model = "muse-video";
-  const references = { videos: mediaURLs("video", 1), audios: mediaURLs("audio", 1) };
+  const [audio] = mediaURLs("audio", 1);
+  const references = { videos: mediaURLs("video", 1), audios: audio };
   const { requestBody } = surfaces.video({ prompt: "p", input_reference: image, ...references }, model);
   const ctx = { ...base, model, requestBody };
   assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config: { models: { [model]: { maxVideos: 1 } } } }), /does not support reference audio files/);
-  const config = { models: { [model]: { maxVideos: 1, maxAudios: 1 } } };
+  const config = { defaults: { audioField: "audio_urls", audioFormat: "array" }, models: { [model]: { maxVideos: 1, maxAudios: 1 } } };
   assert.deepEqual(plugin.buildSubmitRequest({ ...ctx, config }).body, {
     model: base.upstreamModel,
     prompt: "p",
     seconds: 5,
     input_reference: image,
-    ...references,
+    videos: references.videos,
+    audio_urls: [audio],
   });
   assert.throws(() => plugin.buildSubmitRequest({ ...ctx, config, requestBody: { prompt: "p", ...references } }), /requires at least one reference image/);
 });
@@ -559,13 +573,22 @@ test("multipart repeats reference text and file parts in order and preserves fie
   for (const uploaded of [[], files]) {
     const intent = plugin.protocols.openai_video.decodeRequest({ model: base.model, body: { kind: "multipart", fields, files: uploaded } });
     assert.equal(intent.action, "reference_to_video");
-    const request = plugin.buildSubmitRequest({ ...base, requestBody: intent.requestBody, requestHeaders: multipartHeaders, files: uploaded });
+    const ctx = { ...base, requestBody: intent.requestBody, requestHeaders: multipartHeaders, files: uploaded };
+    const request = plugin.buildSubmitRequest(ctx);
     assert.equal(request.action, intent.action);
     assert.equal(request.bodyType, "multipart");
     assert.equal(request.headers["Content-Type"], undefined);
     const fileParts = uploaded.map(({ ref, filename, mimeType }) => ({ name: field, fileRef: ref, filename, mimeType }));
     const references = request.parts.filter(({ name }) => !["model", "prompt", "seconds", "size"].includes(name));
     assert.deepEqual(references, [...referenceParts, ...fileParts]);
+
+    const audioField = "sound-urls[]";
+    const config = { defaults: { audioField } };
+    const renamed = plugin.buildSubmitRequest({ ...ctx, config });
+    assert.deepEqual(
+      renamed.parts,
+      request.parts.map((part) => (part.name === "audios[]" ? { ...part, name: audioField } : part))
+    );
   }
 });
 

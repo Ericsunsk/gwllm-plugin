@@ -74,8 +74,12 @@ const REFERENCE_TYPES = {
   reference_audios: "audio",
 };
 
+function referenceFieldName(field) {
+  return field.endsWith("[]") ? field.slice(0, -2) : field;
+}
+
 function referenceType(field) {
-  const name = field.endsWith("[]") ? field.slice(0, -2) : field;
+  const name = referenceFieldName(field);
   if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
 }
 
@@ -95,6 +99,8 @@ const VIDEO_OUTBOUND_OPTIONS = {
   durationField: { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: ["seconds", "duration"] },
 };
 
+const VIDEO_AUDIO_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}(\[\])?$/;
+
 const VIDEO_REFERENCE_OPTIONS = {
   image: {
     imageField: videoReferenceFieldSchema("image", { en: "Upstream reference image field", zh: "上游参考图字段" }),
@@ -105,7 +111,12 @@ const VIDEO_REFERENCE_OPTIONS = {
     videoFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference video format", zh: "JSON 参考视频格式" } },
   },
   audio: {
-    audioField: videoReferenceFieldSchema("audio", { en: "Upstream reference audio field", zh: "上游参考音频字段" }),
+    audioField: {
+      type: "string",
+      title: { en: "Upstream reference audio field", zh: "上游参考音频字段" },
+      pattern: VIDEO_AUDIO_FIELD_PATTERN.source,
+      examples: ["audios", "reference_audios", "audio_urls"],
+    },
     audioFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference audio format", zh: "JSON 参考音频格式" } },
   },
 };
@@ -276,8 +287,10 @@ function videoSubmitDuration(config, model, profile, { requested, resolution }, 
   return seconds;
 }
 
-function validateVideoOutboundOption(value, key, model, allowed) {
-  if (value !== undefined && !allowed?.includes(value)) throw new Error("Invalid channel " + key + " for " + model);
+function validateVideoOutboundOption(value, key, model, definition) {
+  if (value === undefined || definition?.enum?.includes(value)) return;
+  if (definition?.pattern === VIDEO_AUDIO_FIELD_PATTERN.source && typeof value === "string" && VIDEO_AUDIO_FIELD_PATTERN.test(value)) return;
+  throw new Error("Invalid channel " + key + " for " + model);
 }
 
 function videoSubmitOptions(config, model, profile, input, defaultDurationMessage) {
@@ -296,7 +309,7 @@ function videoSubmitOptions(config, model, profile, input, defaultDurationMessag
     if (options[key] === undefined) options[key] = defaults?.[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
-    validateVideoOutboundOption(options[key], key, model, outbound[key]?.enum);
+    validateVideoOutboundOption(options[key], key, model, outbound[key]);
   }
   const seconds = videoSubmitDuration(config, model, profile, input, defaultDurationMessage);
   const { submitFormat = "auto" } = options;
@@ -336,7 +349,7 @@ function validateVideoReferences(options, model, { references, referencesByResol
   ]) {
     const count = counts[type];
     for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
-      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition.enum);
+      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition);
     }
     const configuredLimit = options[limitKey];
     const minimum = type === "image" ? minimumImages : 0;
@@ -697,7 +710,19 @@ const SUBMIT_CAPABILITIES = {
   "minimax-h3": { seconds: [5, 15], referencesByResolution: { "768p": { image: 9, video: 3, audio: 3 } } },
 };
 const UNSUPPORTED_PARAMETERS = ["n", "quality", "count", "batch_size"];
-const RESERVED_METADATA_KEYS = ["seconds", "duration", "size", "resolution", ...UNSUPPORTED_PARAMETERS];
+const RESERVED_METADATA_KEYS = [...VIDEO_OUTBOUND_OPTIONS.durationField.enum, ...VIDEO_OUTBOUND_OPTIONS.sizeField.enum, ...UNSUPPORTED_PARAMETERS];
+const RESERVED_AUDIO_FIELDS = new Set([
+  "model",
+  "prompt",
+  "metadata",
+  "input",
+  "stream",
+  "background",
+  "constructor",
+  "prototype",
+  ...RESERVED_METADATA_KEYS,
+  ...Object.keys(REFERENCE_TYPES).filter((field) => REFERENCE_TYPES[field] !== "audio"),
+]);
 
 function submitCapabilities(model) {
   return { seconds: VIDEO_DURATION_BOUNDS, defaultSeconds: DEFAULT_SECONDS, ...SUBMIT_CAPABILITIES[model] };
@@ -708,7 +733,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.14",
+  version: "1.0.15",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -863,6 +888,11 @@ export function buildSubmitRequest(ctx) {
     { requested, resolution: modelVariant, counts: references.counts, automaticMultipart },
     ([min, max]) => model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration."
   );
+
+  const { audioField } = options;
+  if (audioField !== undefined && RESERVED_AUDIO_FIELDS.has(referenceFieldName(audioField).toLowerCase())) {
+    throw new Error("Invalid channel audioField for " + model + ": " + audioField + " is reserved");
+  }
 
   const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
   const upstreamSize = videoSubmitSize(options, modelVariant, size, VIDEO_MODELS[model].omitUpstreamSize ? undefined : size);

@@ -121,7 +121,7 @@ test("configured multipart counts URLs and files together against model and reso
 });
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.15");
+  assert.equal(plugin.meta.version, "2.0.16");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };

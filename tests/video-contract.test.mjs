@@ -501,10 +501,11 @@ for (const key of keys) {
     const outputFields = [...Object.keys(configEnums), "imageField", ...(isOpenAI ? ["videoField", "audioField"] : [])];
     const referenceLimits = ["minImages", "maxImages", "maxReferencesByResolution", ...(isOpenAI ? ["maxVideos", "maxAudios", "maxReferences"] : [])];
     const { properties: config } = meta.channelConfig;
+    const { properties: defaults } = config.defaults;
     assert.deepEqual(Object.keys(config).sort(), ["defaults", "models"]);
-    assert.deepEqual(Object.keys(config.defaults.properties).sort(), [...outputFields, "durationField"].sort());
+    assert.deepEqual(Object.keys(defaults).sort(), [...outputFields, "durationField"].sort());
     for (const [field, values] of Object.entries(configEnums)) {
-      assert.deepEqual([...config.defaults.properties[field].enum].sort(), values, field);
+      assert.deepEqual([...defaults[field].enum].sort(), values, field);
     }
     const { properties: settings } = config.models;
     assert.deepEqual(Object.keys(settings), models);
@@ -517,6 +518,7 @@ for (const key of keys) {
       for (const [field, values] of Object.entries(configEnums)) {
         assert.deepEqual([...properties[field].enum].sort(), values, `${model}.${field}`);
       }
+      if (isOpenAI) assert.deepEqual(properties.audioField, defaults.audioField, `${model}.audioField`);
       const countLimits = { type: "integer", minimum: Number(model === requiresImage), maximum: Number.MAX_SAFE_INTEGER };
       for (const field of ["minImages", "maxImages", ...(isOpenAI ? ["maxReferences"] : [])]) {
         const { type, minimum, maximum } = properties[field];
@@ -540,6 +542,12 @@ for (const key of keys) {
       }
     }
     if (isOpenAI) {
+      const { type, pattern, enum: choices } = defaults.audioField;
+      assert.equal(type, "string");
+      assert.equal(choices, undefined);
+      const fieldName = new RegExp(pattern);
+      assert.match("studioTrack[]", fieldName);
+      assert.doesNotMatch("audio.urls", fieldName);
       const { maxVideos, maxAudios } = settings[requiresImage].properties;
       for (const field of [maxVideos, maxAudios]) {
         assert.equal(field.minimum, 0);

@@ -73,8 +73,12 @@ const REFERENCE_TYPES = {
   reference_audios: "audio",
 };
 
+function referenceFieldName(field) {
+  return field.endsWith("[]") ? field.slice(0, -2) : field;
+}
+
 function referenceType(field) {
-  const name = field.endsWith("[]") ? field.slice(0, -2) : field;
+  const name = referenceFieldName(field);
   if (Object.prototype.hasOwnProperty.call(REFERENCE_TYPES, name)) return REFERENCE_TYPES[name];
 }
 
@@ -94,6 +98,8 @@ const VIDEO_OUTBOUND_OPTIONS = {
   durationField: { type: "string", title: { en: "Upstream duration field", zh: "上游时长字段" }, enum: ["seconds", "duration"] },
 };
 
+const VIDEO_AUDIO_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}(\[\])?$/;
+
 const VIDEO_REFERENCE_OPTIONS = {
   image: {
     imageField: videoReferenceFieldSchema("image", { en: "Upstream reference image field", zh: "上游参考图字段" }),
@@ -104,7 +110,12 @@ const VIDEO_REFERENCE_OPTIONS = {
     videoFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference video format", zh: "JSON 参考视频格式" } },
   },
   audio: {
-    audioField: videoReferenceFieldSchema("audio", { en: "Upstream reference audio field", zh: "上游参考音频字段" }),
+    audioField: {
+      type: "string",
+      title: { en: "Upstream reference audio field", zh: "上游参考音频字段" },
+      pattern: VIDEO_AUDIO_FIELD_PATTERN.source,
+      examples: ["audios", "reference_audios", "audio_urls"],
+    },
     audioFormat: { type: "string", enum: VIDEO_REFERENCE_FORMATS, title: { en: "JSON reference audio format", zh: "JSON 参考音频格式" } },
   },
 };
@@ -275,8 +286,10 @@ function videoSubmitDuration(config, model, profile, { requested, resolution }, 
   return seconds;
 }
 
-function validateVideoOutboundOption(value, key, model, allowed) {
-  if (value !== undefined && !allowed?.includes(value)) throw new Error("Invalid channel " + key + " for " + model);
+function validateVideoOutboundOption(value, key, model, definition) {
+  if (value === undefined || definition?.enum?.includes(value)) return;
+  if (definition?.pattern === VIDEO_AUDIO_FIELD_PATTERN.source && typeof value === "string" && VIDEO_AUDIO_FIELD_PATTERN.test(value)) return;
+  throw new Error("Invalid channel " + key + " for " + model);
 }
 
 function videoSubmitOptions(config, model, profile, input, defaultDurationMessage) {
@@ -295,7 +308,7 @@ function videoSubmitOptions(config, model, profile, input, defaultDurationMessag
     if (options[key] === undefined) options[key] = defaults?.[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
-    validateVideoOutboundOption(options[key], key, model, outbound[key]?.enum);
+    validateVideoOutboundOption(options[key], key, model, outbound[key]);
   }
   const seconds = videoSubmitDuration(config, model, profile, input, defaultDurationMessage);
   const { submitFormat = "auto" } = options;
@@ -335,7 +348,7 @@ function validateVideoReferences(options, model, { references, referencesByResol
   ]) {
     const count = counts[type];
     for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
-      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition.enum);
+      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition);
     }
     const configuredLimit = options[limitKey];
     const minimum = type === "image" ? minimumImages : 0;
@@ -731,7 +744,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.15",
+  version: "2.0.16",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),

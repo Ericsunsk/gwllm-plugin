@@ -151,8 +151,13 @@ curl https://gateway.example/v1/videos \
 | `resolutionCase`                            | `preserve` 沿用插件原有的档位大小写，`lower` 转为小写，`upper` 转为大写                         |
 | `submitFormat`                              | `auto` 沿用插件原有的格式选择，`json` 或 `multipart` 固定上游提交格式                           |
 | `durationField`                             | 计秒模型用 `seconds` 或 `duration` 发送秒数                                                     |
-| `imageField`、`videoField`、`audioField`    | 选择参考素材表中对应类型的字段名，可加一层 `[]`                                                 |
+| `imageField`、`videoField`                  | 选择参考素材表中对应类型的字段名，可加一层 `[]`                                                 |
+| `audioField`                                | `openai-video` 自定义上游参考音频的顶层字段名，缺省时沿用客户端的音频字段名                     |
 | `imageFormat`、`videoFormat`、`audioFormat` | JSON 出站时，`preserve` 沿用归一化后的形态，`array` 总是使用数组，`scalar` 以单值发送并拒绝多项 |
+
+可粘贴 `{"defaults":{"audioField":"audio_urls","audioFormat":"array"}}`，在 JSON 出站时用 `audio_urls` 数组发送参考音频。可在 `models` 下为单个模型覆盖字段名，例如 `"wan-3.0": {"audioField":"sourceTrack"}`。
+
+`audioField` 以英文字母开头，主体为 1–64 个英文字母、数字、下划线或连字符，末尾可加一层 `[]`，例如 `sound-urls[]`。插件在提交前拒绝与模型、提示词、时长、尺寸或其他素材等保留字段冲突的名称。
 
 `resolutionCase` 只处理实际发送的档位名，例如 `1080p` 和 `4K`。`video-generation` 的 H3 和 Seedance 系列可配置时长。其余模型忽略 `defaults.durationField`。
 
@@ -192,6 +197,8 @@ curl https://gateway.example/v1/videos \
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.15` 支持按渠道或模型自定义参考音频的出站字段名。`video-generation@2.0.16` 同步共享校验代码，参考素材仅支持图片。
 
 `openai-video@1.0.14` 和 `video-generation@2.0.15` 支持渠道级出站默认值、按公开模型设置时长和参考素材限制，以及按档位覆盖最长时长和素材上限。`openai-video` 增加参考素材合计上限。 [渠道配置](#按渠道配置上游视频参数)
 
