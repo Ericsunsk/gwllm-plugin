@@ -5,6 +5,7 @@
 
 const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
 const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
+const MUSE = Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true });
 const VIDEO_MODELS = Object.freeze({
   "minimax-h3": Object.freeze({ family: "h3", defaultResolution: "768p" }),
   "seedance-2.0": SEEDANCE,
@@ -17,7 +18,8 @@ const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true }),
+  "muse-video": MUSE,
+  "muse-video-2.0": MUSE,
 });
 const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
@@ -124,7 +126,7 @@ function referenceType(field) {
 }
 
 const VIDEO_DURATION_BOUNDS = [1, 3600];
-const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar", "urlObjects"];
 const VIDEO_ASPECT_RATIO_FIELDS = ["aspect_ratio", "ratio"];
 const VIDEO_ASPECT_RATIO_PATTERN = /^(auto|[1-9][0-9]*:[1-9][0-9]*)$/;
 
@@ -354,12 +356,13 @@ function videoSubmitOptions(config, model, profile, input, defaultDurationMessag
   if (settings !== undefined && !plainObject(settings)) throw new Error("Invalid channel configuration for " + model);
   const defaults = config?.defaults;
   if (defaults !== undefined && !plainObject(defaults)) throw new Error("Invalid channel defaults configuration");
+  const fallback = { ...input.outboundDefaults, ...defaults };
   const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
   const outbound = videoOutboundSchema(counts.video === undefined);
   if (!profile.seconds) delete outbound.durationField;
   for (const key of Object.keys(outbound)) {
-    if (options[key] === undefined) options[key] = defaults?.[key];
+    if (options[key] === undefined) options[key] = fallback[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
     validateVideoOutboundOption(options[key], key, model, outbound[key]);
@@ -442,7 +445,12 @@ function validateVideoReferences(options, model, { references, referencesByResol
   }
 }
 
-function videoSubmitReferences(value, format, field) {
+function videoSubmitReferences(value, options, field, type) {
+  const format = options[type + "Format"];
+  if (format === "urlObjects") {
+    const urls = Array.isArray(value) ? value : [value];
+    return urls.map((url) => ({ [type + "_url"]: url }));
+  }
   if (format === "array") return Array.isArray(value) ? value : [value];
   if (format !== "scalar" || !Array.isArray(value)) return value;
   if (value.length !== 1) throw new Error(field + " must contain a single reference on this channel.");
@@ -897,11 +905,11 @@ const PREVIEW_MODELS = [
   "happywan",
   "happywan-prime",
   "muse-video",
+  "muse-video-2.0",
 ];
 
 // END shared video definitions
 
-const DEFAULT_SECONDS = 5;
 const SEEDANCE_REFERENCE_LIMITS = { image: 9, video: 3, audio: 3 };
 const SUBMIT_CAPABILITIES = {
   "happywan": { seconds: [4, 45], references: { image: 50, video: 10, audio: 10 } },
@@ -913,6 +921,25 @@ const SUBMIT_CAPABILITIES = {
   "seedance-2.6": { seconds: [4, 30], references: { image: 30, video: 10, audio: 10 } },
   "seedance-2.6-flash": { seconds: [4, 30], references: { image: 10, video: 5, audio: 5 } },
   "muse-video": { seconds: [2, 10], references: { image: 9, video: 0, audio: 0 }, requiresImage: true },
+  "muse-video-2.0": {
+    seconds: [4, 30],
+    defaultSeconds: 10,
+    references: { image: 20, video: 5, audio: 5 },
+    outbound: {
+      vendor: {
+        durationField: "duration",
+        aspectRatioField: "ratio",
+        submitFormat: "json",
+        imageField: "reference_images",
+        videoField: "reference_videos",
+        audioField: "reference_audios",
+        imageFormat: "urlObjects",
+        videoFormat: "urlObjects",
+        audioFormat: "urlObjects",
+      },
+      new_api: { sizeMode: "resolution", sizeField: "resolution", aspectRatioField: "ratio" },
+    },
+  },
   "minimax-h3": { seconds: [5, 15], referencesByResolution: { "768p": { image: 9, video: 3, audio: 3 } } },
 };
 const UNSUPPORTED_PARAMETERS = ["n", "quality", "count", "batch_size"];
@@ -931,7 +958,7 @@ const RESERVED_AUDIO_FIELDS = new Set([
 ]);
 
 function submitCapabilities(model) {
-  return { seconds: VIDEO_DURATION_BOUNDS, defaultSeconds: DEFAULT_SECONDS, ...SUBMIT_CAPABILITIES[model] };
+  return { seconds: VIDEO_DURATION_BOUNDS, defaultSeconds: 5, ...SUBMIT_CAPABILITIES[model] };
 }
 
 export const meta = {
@@ -939,7 +966,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.18",
+  version: "1.0.19",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -951,7 +978,7 @@ export const meta = {
   usageProfiles: MODEL_NAMES.map((model) => ({
     models: [model],
     schema: { seconds: SECONDS_FIELD, resolution: RESOLUTION_FIELD },
-    examples: [{ label: model, facts: { seconds: DEFAULT_SECONDS, resolution: VIDEO_MODELS[model].defaultResolution } }],
+    examples: [{ label: model, facts: { seconds: submitCapabilities(model).defaultSeconds, resolution: VIDEO_MODELS[model].defaultResolution } }],
   })),
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
@@ -1093,11 +1120,13 @@ export function buildSubmitRequest(ctx) {
   const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
   // A legacy form with one input_reference URL has always submitted JSON.
   const automaticMultipart = files.length > 0 || (clientMultipart && fields.some(([field, urls]) => field !== "input_reference" || Array.isArray(urls)));
+  const profile = submitCapabilities(model);
+  const outboundDefaults = profile.outbound?.[ctx.upstream?.kind ?? "vendor"];
   const { options, seconds, multipart } = videoSubmitOptions(
     ctx.config,
     model,
-    submitCapabilities(model),
-    { requested, resolution: modelVariant, counts: references.counts, automaticMultipart },
+    profile,
+    { requested, resolution: modelVariant, counts: references.counts, automaticMultipart, outboundDefaults },
     ([min, max]) => model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration."
   );
 
@@ -1118,8 +1147,9 @@ export function buildSubmitRequest(ctx) {
   if (size !== undefined) body[options.sizeField ?? "size"] = size;
   Object.assign(body, ratioFields);
   function setJSONReference(field, value) {
+    const type = referenceType(field);
     const name = videoReferenceField(options, field);
-    body[name] = videoSubmitReferences(value, options[referenceType(field) + "Format"], name);
+    body[name] = videoSubmitReferences(value, options, name, type);
   }
   for (const [field, urls] of fields) {
     for (const url of Array.isArray(urls) ? urls : [urls]) validateReferenceURLType(field, url);

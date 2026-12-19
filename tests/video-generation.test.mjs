@@ -121,7 +121,7 @@ test("configured multipart counts URLs and files together against model and reso
 });
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.19");
+  assert.equal(plugin.meta.version, "2.0.20");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -256,7 +256,7 @@ test("Video Generation shared protocols reject images declared as other media", 
 });
 
 test("Wan, HappyWan and Muse Video use resolution-only billing across native and host protocols", () => {
-  for (const model of ["wan-3.0", "happywan", "happywan-prime", "muse-video"]) {
+  for (const model of ["wan-3.0", "happywan", "happywan-prime", "muse-video", "muse-video-2.0"]) {
     const profile = plugin.meta.usageProfiles.find((entry) => entry.models.includes(model));
     assert.deepEqual(Object.keys(profile.schema), ["resolution"], model);
     for (const decode of Object.values(surfaces)) {
@@ -267,7 +267,7 @@ test("Wan, HappyWan and Muse Video use resolution-only billing across native and
       const request = plugin.buildSubmitRequest(ctx);
       assert.equal(request.url, "https://upstream.example/v1/videos/generations/mapped%2Fprovider-id");
       const expected = { model: base.upstreamModel, prompt: "p" };
-      if (model !== "muse-video") expected.size = "4k";
+      if (!model.startsWith("muse-video")) expected.size = "4k";
       assert.deepEqual(request.body, expected);
       assert.deepEqual(plugin.extractUsage(ctx), { resolution: "4k" });
       assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { duration: 10, size: "1920x1080" } }), { resolution: "1080p" });

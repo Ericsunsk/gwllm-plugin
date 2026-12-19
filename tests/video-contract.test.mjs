@@ -30,6 +30,7 @@ const models = [
   "happywan",
   "happywan-prime",
   "muse-video",
+  "muse-video-2.0",
 ];
 const dimensions = {
   "480p": "854x480",
@@ -93,7 +94,7 @@ for (const key of keys) {
   };
 
   function assertUpstreamSize(body, model, resolution, pixels = dimensions[resolution]) {
-    if (model === "muse-video") assert.equal(Object.hasOwn(body, "size"), false, model);
+    if (model.startsWith("muse-video")) assert.equal(Object.hasOwn(body, "size"), false, model);
     else if (isOpenAI) assert.equal(body.size, pixels, model);
     else assert.equal(body.size, model === "minimax-h3" ? resolution.toUpperCase() : resolution, model);
   }
@@ -491,7 +492,7 @@ for (const key of keys) {
   test(`${meta.key} groups applicable channel options and valid limits by public model`, () => {
     const durationLimits = ["minSeconds", "maxSeconds", "defaultSeconds"];
     const secondsSchema = { type: "integer", minimum: 1, maximum: 3600 };
-    const referenceFormats = ["array", "preserve", "scalar"];
+    const referenceFormats = ["array", "preserve", "scalar", "urlObjects"];
     const configEnums = {
       sizeMode: ["omit", "pixels", "resolution"],
       sizeField: ["resolution", "size"],
@@ -982,6 +983,23 @@ for (const key of keys) {
     assert.throws(() => plugin.buildSubmitRequest({ ...upload, config: json }), conflict);
   });
 
+  test(`${key} wraps uploaded image references in JSON URL objects in submission order`, () => {
+    const model = "muse-video-2.0";
+    const files = ["request_file:input_reference", "request_file:input_reference#1"].map((ref) => ({
+      field: "input_reference",
+      ref,
+      mimeType: "image/png",
+    }));
+    const { requestBody } = surfaces.multipart({ prompt: "p" }, model, files);
+    const config = isOpenAI ? {} : { defaults: { submitFormat: "json", imageField: "reference_images", imageFormat: "urlObjects" } };
+    const { body } = plugin.buildSubmitRequest({ ...upstream, model, requestBody, files, config });
+    assert.equal(Object.hasOwn(body, "size"), false);
+    assert.deepEqual(
+      body.reference_images,
+      files.map(({ ref }) => ({ image_url: { __fileRef: ref, encoding: "dataUrl", ...(!isOpenAI && { maxBytes: 20 * 1024 * 1024 }) } }))
+    );
+  });
+
   test(`${meta.key} rejects unsupported sizes at decode and submission and ignores invalid completion sizes`, () => {
     for (const model of ["wan-3.0", "seedance-2.5", "muse-video"]) {
       const unsupported = /[Uu]nsupported video (size|resolution)/;
@@ -1090,8 +1108,8 @@ for (const key of keys) {
           assert.equal(usage.resolution, resolution, label);
           assertUpstreamSize(body, model, resolution, pixels);
           if (isOpenAI) {
-            assert.deepEqual(usage, { seconds: 5, resolution }, label);
-            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { seconds: body.seconds, size: pixels }), usage, label);
+            assert.deepEqual(usage, { seconds: model === "muse-video-2.0" ? 10 : 5, resolution }, label);
+            assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { seconds: body.seconds ?? body.duration, size: pixels }), usage, label);
           } else {
             assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { output: { size, seconds: 5 } }), usage, label);
           }

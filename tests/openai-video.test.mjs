@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.18");
+  assert.equal(plugin.meta.version, "1.0.19");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -401,6 +401,7 @@ const durationRanges = [
   ["seedance-2.6", 4, 30],
   ["seedance-2.6-flash", 4, 30],
   ["muse-video", 2, 10],
+  ["muse-video-2.0", 4, 30, 10, "duration"],
   ["minimax-h3", 5, 15],
   ["happywan-prime", 1, 3600],
   ["veo-3.1", 1, 3600],
@@ -408,11 +409,12 @@ const durationRanges = [
 
 for (const [name, decode] of Object.entries(surfaces)) {
   test(`${name}: model duration limits apply at submission and valid durations retain billing facts`, () => {
-    for (const [model, min, max] of durationRanges) {
-      const isMuse = model === "muse-video";
-      const value = { prompt: "p", size: "4k", ...(isMuse && { input_reference: image }) };
+    for (const [model, min, max, defaultSeconds = 5, durationField = "seconds"] of durationRanges) {
+      const omitSize = model.startsWith("muse-video");
+      const references = model === "muse-video" ? { input_reference: image } : {};
+      const value = { prompt: "p", size: "4k", ...references };
       for (const seconds of [undefined, min, max]) {
-        const expectedSeconds = seconds ?? 5;
+        const expectedSeconds = seconds ?? defaultSeconds;
         const intent = decode(seconds === undefined ? value : { ...value, duration: String(seconds) }, model);
         if (seconds === undefined) assert.equal(Object.hasOwn(intent.requestBody, "seconds"), false, model);
         else assert.equal(intent.requestBody.seconds, seconds, model);
@@ -423,14 +425,15 @@ for (const [name, decode] of Object.entries(surfaces)) {
           {
             model: base.upstreamModel,
             prompt: "p",
-            seconds: expectedSeconds,
-            ...(isMuse ? { input_reference: image } : { size: "3840x2160" }),
+            [durationField]: expectedSeconds,
+            ...references,
+            ...(!omitSize && { size: "3840x2160" }),
           },
           model
         );
         const reserved = { seconds: expectedSeconds, resolution: "4k" };
         assert.deepEqual(plugin.extractUsage(ctx), reserved, model);
-        assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, request.body), isMuse ? { seconds: expectedSeconds } : reserved, model);
+        assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, request.body), omitSize ? { seconds: expectedSeconds } : reserved, model);
       }
       if (min === 1) continue;
       for (const seconds of [min - 1, max + 1]) {
@@ -687,6 +690,7 @@ test("published reference count limits apply at submission and allow different m
     ["seedance-2.0-mini", 9, 3, 3],
     ["seedance-2.6", 30, 10, 10],
     ["seedance-2.6-flash", 10, 5, 5],
+    ["muse-video-2.0", 20, 5, 5],
     ["minimax-h3", 9, 3, 3],
   ]) {
     const limits = { images, videos, audios };
@@ -696,7 +700,14 @@ test("published reference count limits apply at submission and allow different m
     const request = plugin.buildSubmitRequest(ctx);
     assert.equal(intent.action, "reference_to_video");
     for (const [field, count] of Object.entries(limits)) {
-      assert.deepEqual(request.body[field], fields[field], model);
+      if (model === "muse-video-2.0") {
+        const urlKey = field.slice(0, -1) + "_url";
+        assert.deepEqual(
+          request.body["reference_" + field],
+          fields[field].map((url) => ({ [urlKey]: url })),
+          model
+        );
+      } else assert.deepEqual(request.body[field], fields[field], model);
       const excessive = surfaces.video({ prompt: "p", ...fields, [field]: mediaURLs(field, count + 1) }, model);
       const message = new RegExp(`${model} supports at most ${count} reference ${field === "audios" ? "audio files" : field}`);
       assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: excessive.requestBody }), message);
@@ -716,6 +727,47 @@ test("reference counts remain open where the model or resolution has no publishe
     const { body } = plugin.buildSubmitRequest({ ...base, model, requestBody: intent.requestBody });
     for (const [field, refs] of Object.entries(fields)) assert.deepEqual(body[field], refs, `${model} at ${size}`);
   }
+});
+
+test("Muse Video 2 maps references and portrait pixels to vendor JSON and preserves them across a gateway hop", () => {
+  const model = "muse-video-2.0";
+  const prompt = "@Image1 @Video1 @Audio1";
+  const [video] = mediaURLs("video", 1);
+  const [audio] = mediaURLs("audio", 1);
+  const value = { prompt, size: "720x1280", input_reference: image, videos: video, audios: audio };
+  const expected = {
+    model,
+    prompt,
+    duration: 10,
+    ratio: "9:16",
+    reference_images: [{ image_url: image }],
+    reference_videos: [{ video_url: video }],
+    reference_audios: [{ audio_url: audio }],
+  };
+  for (const decode of Object.values(surfaces)) {
+    const { requestBody } = decode(value, model);
+    const ctx = { ...base, model, upstreamModel: model, requestBody };
+    assert.deepEqual(plugin.buildSubmitRequest(ctx).body, expected);
+    const reserved = { seconds: 10, resolution: "720p" };
+    assert.deepEqual(plugin.extractUsage(ctx), reserved);
+    assert.deepEqual(plugin.extractUsageOnComplete(ctx, {}, { seconds: "10", size: "720x1280" }), reserved);
+    const gateway = plugin.buildSubmitRequest({ ...ctx, upstream: { kind: "new_api" } });
+    const next = surfaces.video(gateway.body, model);
+    assert.deepEqual(plugin.buildSubmitRequest({ ...ctx, requestBody: next.requestBody }).body, expected);
+  }
+});
+
+test("Muse Video 2 channel defaults and model options override vendor fields, reference format and billed duration", () => {
+  const model = "muse-video-2.0";
+  const [audio] = mediaURLs("audio", 1);
+  const { requestBody } = surfaces.video({ prompt: "p", aspect_ratio: "21:9", audios: audio }, model);
+  const config = {
+    defaults: { durationField: "seconds", aspectRatioField: "aspect_ratio", audioField: "audio_urls", audioFormat: "array" },
+    models: { [model]: { defaultSeconds: 8, audioFormat: "scalar" } },
+  };
+  const ctx = { ...base, model, config, requestBody };
+  assert.deepEqual(plugin.buildSubmitRequest(ctx).body, { model: base.upstreamModel, prompt: "p", seconds: 8, aspect_ratio: "21:9", audio_urls: audio });
+  assert.deepEqual(plugin.extractUsage(ctx), { seconds: 8, resolution: "720p" });
 });
 
 test("Muse requires one to nine images and rejects video and audio references at submission", () => {

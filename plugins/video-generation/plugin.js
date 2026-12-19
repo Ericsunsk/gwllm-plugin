@@ -4,6 +4,7 @@
 
 const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
 const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
+const MUSE = Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true });
 const VIDEO_MODELS = Object.freeze({
   "minimax-h3": Object.freeze({ family: "h3", defaultResolution: "768p" }),
   "seedance-2.0": SEEDANCE,
@@ -16,7 +17,8 @@ const VIDEO_MODELS = Object.freeze({
   "wan-3.0": WAN,
   "happywan": WAN,
   "happywan-prime": WAN,
-  "muse-video": Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true }),
+  "muse-video": MUSE,
+  "muse-video-2.0": MUSE,
 });
 const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 
@@ -123,7 +125,7 @@ function referenceType(field) {
 }
 
 const VIDEO_DURATION_BOUNDS = [1, 3600];
-const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar", "urlObjects"];
 const VIDEO_ASPECT_RATIO_FIELDS = ["aspect_ratio", "ratio"];
 const VIDEO_ASPECT_RATIO_PATTERN = /^(auto|[1-9][0-9]*:[1-9][0-9]*)$/;
 
@@ -353,12 +355,13 @@ function videoSubmitOptions(config, model, profile, input, defaultDurationMessag
   if (settings !== undefined && !plainObject(settings)) throw new Error("Invalid channel configuration for " + model);
   const defaults = config?.defaults;
   if (defaults !== undefined && !plainObject(defaults)) throw new Error("Invalid channel defaults configuration");
+  const fallback = { ...input.outboundDefaults, ...defaults };
   const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
   const outbound = videoOutboundSchema(counts.video === undefined);
   if (!profile.seconds) delete outbound.durationField;
   for (const key of Object.keys(outbound)) {
-    if (options[key] === undefined) options[key] = defaults?.[key];
+    if (options[key] === undefined) options[key] = fallback[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
     validateVideoOutboundOption(options[key], key, model, outbound[key]);
@@ -441,7 +444,12 @@ function validateVideoReferences(options, model, { references, referencesByResol
   }
 }
 
-function videoSubmitReferences(value, format, field) {
+function videoSubmitReferences(value, options, field, type) {
+  const format = options[type + "Format"];
+  if (format === "urlObjects") {
+    const urls = Array.isArray(value) ? value : [value];
+    return urls.map((url) => ({ [type + "_url"]: url }));
+  }
   if (format === "array") return Array.isArray(value) ? value : [value];
   if (format !== "scalar" || !Array.isArray(value)) return value;
   if (value.length !== 1) throw new Error(field + " must contain a single reference on this channel.");
@@ -896,6 +904,7 @@ const PREVIEW_MODELS = [
   "happywan",
   "happywan-prime",
   "muse-video",
+  "muse-video-2.0",
 ];
 
 // END shared video definitions
@@ -948,7 +957,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.19",
+  version: "2.0.20",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -1194,7 +1203,7 @@ export function buildSubmitRequest(ctx) {
   }
   if (options.submitFormat === "json") validateNoVideoFileReferences(body);
   const jsonImages = options.submitFormat === "json" ? jsonReferenceImages(images, files) : references;
-  if (jsonImages.length) body[imageField] = videoSubmitReferences(jsonImages, options.imageFormat, imageField);
+  if (jsonImages.length) body[imageField] = videoSubmitReferences(jsonImages, options, imageField, "image");
   headers["Content-Type"] = "application/json";
   return { ...request, body };
 }

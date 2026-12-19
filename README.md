@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 选择版本并安装、激活，再在渠道中绑定 `video-generation` 或 `openai-video`，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
 
-两个自定义插件共用[公开模型目录](catalog/models.mjs)，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`seedance-2.6`、`seedance-2.6-flash`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime` 和 `muse-video`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
+两个自定义插件共用[公开模型目录](catalog/models.mjs)，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`seedance-2.6`、`seedance-2.6-flash`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime`、`muse-video` 和 `muse-video-2.0`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六个路由档位。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
 `video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
 
@@ -26,7 +26,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
 
-`seconds` 和别名 `duration` 双写时必须相同。省略时长时使用渠道为该模型设置的默认值，缺省为 5 秒。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。 [渠道配置](#按渠道配置上游视频参数)
+`seconds` 和别名 `duration` 双写时必须相同。省略时长时优先使用渠道的 `defaultSeconds`，否则 `muse-video-2.0` 使用 10 秒，其他模型使用 5 秒。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。 [渠道配置](#按渠道配置上游视频参数)
 
 | 模型                 | 时长（秒） | 默认参考素材限制                         |
 | -------------------- | ---------- | ---------------------------------------- |
@@ -39,11 +39,12 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 | `seedance-2.6`       | 4–30       | 最多 30 张图、10 个视频、10 个音频       |
 | `seedance-2.6-flash` | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
 | `muse-video`         | 2–10       | 仅接受 1–9 张图                          |
+| `muse-video-2.0`     | 4–30       | 最多 20 张图、5 个视频、5 个音频         |
 | `minimax-h3`         | 5–15       | `768p` 最多 9 张图、3 个视频、3 个音频   |
 
 `minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项。插件只在 `768p` 设置默认数量上限。
 
-`size` 和 `resolution` 均接受分辨率名或表内的横竖尺寸。两者同时提供时必须属于同一档位，明确尺寸的方向也必须一致。实际可用档位取决于渠道映射。`muse-video` 默认省略出站 `size`，所选档位用于路由和计费。其他模型默认保留明确的像素尺寸，例如 `size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。下表列出各档的缺省像素尺寸。
+`size` 和 `resolution` 均接受分辨率名或表内的横竖尺寸。两者同时提供时必须属于同一档位，明确尺寸的方向也必须一致。实际可用档位取决于渠道映射。两代 Muse Video 默认省略出站 `size`，所选档位用于路由和计费。其他模型默认保留明确的像素尺寸，例如 `size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。下表列出各档的缺省像素尺寸。
 
 | 分辨率 | 默认出站尺寸 |
 | ------ | ------------ |
@@ -64,7 +65,9 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 | 视频 | `videos`、`reference_videos`                             |
 | 音频 | `audios`、`reference_audios`                             |
 
-`POST /v1/videos` 每类素材只接受一个非空字段。JSON 请求默认保留字段名和 `[]` 写法，并按原样传递单个 URL 或数组及其顺序。
+`muse-video-2.0` 支持纯文本生成。接入 Meta 时只配置 `720p`，可用比例为 `16:9`（默认）、`9:16`、`4:3`、`3:4`、`1:1` 和 `21:9`。客户端按上表传入 URL，插件默认向厂商发送 JSON，用 `duration` 表示秒数，用 `ratio` 表示指定的比例，并将素材转为 `reference_images`、`reference_videos`、`reference_audios` 对象数组。经另一 New API 网关转发时，插件保留 URL 字符串及所选档位，由最后一跳转换格式。 [Meta 提交接口](https://dev.meta.ai/docs/api-reference/videos/create-video)
+
+`POST /v1/videos` 每类素材只接受一个非空字段。其他模型的 JSON 请求默认保留字段名和 `[]` 写法，并按原样传递单个 URL 或数组及其顺序。
 
 ```json
 {
@@ -156,8 +159,10 @@ curl https://gateway.example/v1/videos \
 | `submitFormat`                              | `auto` 沿用插件原有的格式选择，`json` 或 `multipart` 固定上游提交格式                           |
 | `durationField`                             | 计秒模型用 `seconds` 或 `duration` 发送秒数                                                     |
 | `imageField`、`videoField`                  | 选择参考素材表中对应类型的字段名，可加一层 `[]`                                                 |
-| `audioField`                                | `openai-video` 自定义上游参考音频的顶层字段名，缺省时沿用客户端的音频字段名                     |
+| `audioField`                                | `openai-video` 自定义上游参考音频的顶层字段名，缺省时采用对应模型的出站规则                     |
 | `imageFormat`、`videoFormat`、`audioFormat` | JSON 出站时，`preserve` 沿用归一化后的形态，`array` 总是使用数组，`scalar` 以单值发送并拒绝多项 |
+
+三个素材格式选项还支持 `urlObjects`，按素材类型发送含 `image_url`、`video_url` 或 `audio_url` 的对象数组，例如 `"reference_images": [{"image_url": "https://media.example/first.png"}]`。这是 `openai-video` 直连 Muse Video 2 厂商时的默认格式。采用 URL 字符串数组的供应商可将对应的格式改为 `array`。
 
 可粘贴 `{"defaults":{"audioField":"audio_urls","audioFormat":"array"}}`，在 JSON 出站时用 `audio_urls` 数组发送参考音频。可在 `models` 下为单个模型覆盖字段名，例如 `"wan-3.0": {"audioField":"sourceTrack"}`。
 
@@ -168,10 +173,10 @@ curl https://gateway.example/v1/videos \
 固定为 JSON 时，宿主将上传文件编码为 data URL。`openai-video` 的 `preserve` 以单值发送归一化后的单个 URL 或上传文件，以数组发送仍为数组的 URL 或多份上传。Responses 合并并去重后的单张图片归一化为单值。入站和出站字段名的 `[]` 后缀只影响字段名。`video-generation` 的 `preserve` 沿用 `images` 数组。两插件的数组均保留素材顺序。固定为 multipart 时，纯文本、URL 和上传文件均可提交，多个 URL 使用重复部件。只有 `openai-video` 支持参考视频和音频的字段及形态配置。
 
 - `maxImages`、`maxVideos`、`maxAudios` 逐项替换模型的默认数量上限，`0` 禁用可选素材。`openai-video` 可用正数上限开启协议支持的素材，其 `maxReferences` 限制图、视频和音频的合计数量，URL 和文件均计入。`video-generation` 用 `maxImages` 限制全部参考图。
-- `minImages` 设置参考图最少数量，URL 和上传文件合计。Muse 在 `openai-video` 中与 H3 在 `video-generation` 中的最低值为 `1`，其余模型为 `0`。`maxReferencesByResolution` 用小写档位名逐项替换 `openai-video` 的 `maxReferences` 或 `video-generation` 的 `maxImages`。`openai-video` 的图、视频和音频各类上限同时生效。
+- `minImages` 设置参考图最少数量，URL 和上传文件合计。`muse-video` 在 `openai-video` 中与 H3 在 `video-generation` 中的最低值为 `1`，其余模型为 `0`。`maxReferencesByResolution` 用小写档位名逐项替换 `openai-video` 的 `maxReferences` 或 `video-generation` 的 `maxImages`。`openai-video` 的图、视频和音频各类上限同时生效。
 - `minSeconds`、`maxSeconds`、`defaultSeconds` 及 `allowedSeconds` 元素均为 1–3600 的整数。`allowedSeconds` 必须非空且元素唯一，提交的秒数必须在列表内。显式端点必须涵盖全部列表值，省略的端点采用列表最小值或最大值。`video-generation` 的 Seedance 默认只接受 5 秒，可直接设置 `allowedSeconds: [5, 8, 10]` 来替换。
 - 计秒模型可用 `maxSecondsByResolution` 逐项替换档位的最长时长，取值同样为 1–3600 的整数秒。`allowedSeconds` 与档位上限同时生效。素材和时长的档位表只覆盖列出的档位，其余档位使用模型级配置或插件原值。
-- 省略请求时长时使用 `defaultSeconds`，缺省为 5 秒。配置的默认值必须符合显式设置的模型级时长端点和允许列表。所选档位排除这个默认值时，客户端须明确请求允许的秒数。`video-generation` 将 `null` 和空字符串视为省略，优先采用有值的 `duration`，其次是 `seconds`。
+- 省略请求时长时使用 `defaultSeconds`，缺省时采用模型默认值。配置的默认值必须符合显式设置的模型级时长端点和允许列表。所选档位排除这个默认值时，客户端须明确请求允许的秒数。`video-generation` 将 `null` 和空字符串视为省略，优先采用有值的 `duration`，其次是 `seconds`。
 
 下面的 `openai-video` 渠道固定发送大写档位和 JSON。Seedance 至少需要两张参考图，`1080p` 档最多接收三项参考素材，允许 5 或 8 秒。该档省略时长时使用 5 秒。
 
@@ -237,6 +242,8 @@ curl https://gateway.example/v1/videos \
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.19` 和 `video-generation@2.0.20` 新增 [Muse Video 2](https://dev.meta.ai/docs/muse-video)（`muse-video-2.0`）。`openai-video` 按秒数和分辨率计费，默认 10 秒、`720p`。`video-generation` 沿用 Muse 系列的按分辨率计费方式，时长由上游决定，适用于支持 `/v1/videos/generations/:model` 的供应商。
 
 `openai-video@1.0.18` 和 `video-generation@2.0.19` 新增 `seedance-2.6` 和 `seedance-2.6-flash`，默认 `720p`、5 秒。按渠道实际支持的档位填写上游 ID 和价格。`video-generation` 沿用 Seedance 的 5 秒限制，支持长视频的渠道可在对应模型下设置 `"minSeconds": 4, "maxSeconds": 30`。
 

@@ -23,7 +23,7 @@ export function referenceType(field) {
 }
 
 export const VIDEO_DURATION_BOUNDS = [1, 3600];
-export const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar"];
+export const VIDEO_REFERENCE_FORMATS = ["preserve", "array", "scalar", "urlObjects"];
 export const VIDEO_ASPECT_RATIO_FIELDS = ["aspect_ratio", "ratio"];
 export const VIDEO_ASPECT_RATIO_PATTERN = /^(auto|[1-9][0-9]*:[1-9][0-9]*)$/;
 
@@ -253,12 +253,13 @@ export function videoSubmitOptions(config, model, profile, input, defaultDuratio
   if (settings !== undefined && !plainObject(settings)) throw new Error("Invalid channel configuration for " + model);
   const defaults = config?.defaults;
   if (defaults !== undefined && !plainObject(defaults)) throw new Error("Invalid channel defaults configuration");
+  const fallback = { ...input.outboundDefaults, ...defaults };
   const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
   const outbound = videoOutboundSchema(counts.video === undefined);
   if (!profile.seconds) delete outbound.durationField;
   for (const key of Object.keys(outbound)) {
-    if (options[key] === undefined) options[key] = defaults?.[key];
+    if (options[key] === undefined) options[key] = fallback[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
     validateVideoOutboundOption(options[key], key, model, outbound[key]);
@@ -341,7 +342,12 @@ export function validateVideoReferences(options, model, { references, references
   }
 }
 
-export function videoSubmitReferences(value, format, field) {
+export function videoSubmitReferences(value, options, field, type) {
+  const format = options[type + "Format"];
+  if (format === "urlObjects") {
+    const urls = Array.isArray(value) ? value : [value];
+    return urls.map((url) => ({ [type + "_url"]: url }));
+  }
   if (format === "array") return Array.isArray(value) ? value : [value];
   if (format !== "scalar" || !Array.isArray(value)) return value;
   if (value.length !== 1) throw new Error(field + " must contain a single reference on this channel.");
