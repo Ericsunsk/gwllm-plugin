@@ -6,6 +6,8 @@ export const VIDEO_MODELS = Object.freeze({
   "seedance-2.0-fast": SEEDANCE,
   "seedance-2.0-mini": SEEDANCE,
   "seedance-2.5": SEEDANCE,
+  "seedance-2.6": SEEDANCE,
+  "seedance-2.6-flash": SEEDANCE,
   "veo-3.1": Object.freeze({ family: "veo", defaultResolution: "720p" }),
   "wan-3.0": WAN,
   "happywan": WAN,

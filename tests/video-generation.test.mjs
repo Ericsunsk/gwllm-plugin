@@ -121,7 +121,7 @@ test("configured multipart counts URLs and files together against model and reso
 });
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.18");
+  assert.equal(plugin.meta.version, "2.0.19");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -147,6 +147,8 @@ test("H3 and Seedance settle within the duration range for the submitted resolut
   for (const [model, seconds, limits, measuredSeconds, outOfRange, defaultError] of [
     ["minimax-h3", 20, { maxSeconds: 19, maxSecondsByResolution: { "720p": 22, "1080p": 18 } }, 22, 23, /duration must be an integer between 5 and 15/],
     ["seedance-2.5", 3, { minSeconds: 2 }, 4, 6, /duration must be 5/],
+    ["seedance-2.6", 30, { minSeconds: 4, maxSeconds: 30 }, 4, 3, /duration must be 5/],
+    ["seedance-2.6-flash", 4, { minSeconds: 4, maxSeconds: 30 }, 30, 31, /duration must be 5/],
   ]) {
     const input = { prompt: "p", input_reference: image, seconds, size: "720p" };
     const config = { models: { [model]: limits } };

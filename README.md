@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 选择版本并安装、激活，再在渠道中绑定 `video-generation` 或 `openai-video`，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
 
-两个自定义插件共用十个公开模型 ID，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime` 和 `muse-video`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
+两个自定义插件共用[公开模型目录](catalog/models.mjs)，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`seedance-2.6`、`seedance-2.6-flash`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime` 和 `muse-video`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六档。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
 `video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
 
@@ -28,16 +28,18 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `seconds` 和别名 `duration` 双写时必须相同。省略时长时使用渠道为该模型设置的默认值，缺省为 5 秒。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。 [渠道配置](#按渠道配置上游视频参数)
 
-| 模型                | 时长（秒） | 默认参考素材限制                         |
-| ------------------- | ---------- | ---------------------------------------- |
-| `happywan`          | 4–45       | 最多 50 张图、10 个视频、10 个音频       |
-| `wan-3.0`           | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
-| `seedance-2.0`      | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
-| `seedance-2.0-fast` | 4–15       | 以供应商限制为准                         |
-| `seedance-2.0-mini` | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
-| `seedance-2.5`      | 4–30       | 支持图、视频、音频，数量以供应商限制为准 |
-| `muse-video`        | 2–10       | 仅接受 1–9 张图                          |
-| `minimax-h3`        | 5–15       | `768p` 最多 9 张图、3 个视频、3 个音频   |
+| 模型                 | 时长（秒） | 默认参考素材限制                         |
+| -------------------- | ---------- | ---------------------------------------- |
+| `happywan`           | 4–45       | 最多 50 张图、10 个视频、10 个音频       |
+| `wan-3.0`            | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
+| `seedance-2.0`       | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
+| `seedance-2.0-fast`  | 4–15       | 以供应商限制为准                         |
+| `seedance-2.0-mini`  | 4–15       | 最多 9 张图、3 个视频、3 个音频          |
+| `seedance-2.5`       | 4–30       | 支持图、视频、音频，数量以供应商限制为准 |
+| `seedance-2.6`       | 4–30       | 最多 30 张图、10 个视频、10 个音频       |
+| `seedance-2.6-flash` | 4–30       | 最多 10 张图、5 个视频、5 个音频         |
+| `muse-video`         | 2–10       | 仅接受 1–9 张图                          |
+| `minimax-h3`         | 5–15       | `768p` 最多 9 张图、3 个视频、3 个音频   |
 
 `minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项。插件只在 `768p` 设置默认数量上限。
 
@@ -235,6 +237,10 @@ curl https://gateway.example/v1/videos \
 
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
+
+`openai-video@1.0.18` 和 `video-generation@2.0.19` 新增 `seedance-2.6` 和 `seedance-2.6-flash`，默认 `720p`、5 秒。按渠道实际支持的档位填写上游 ID 和价格。`video-generation` 沿用 Seedance 的 5 秒限制，支持长视频的渠道可在对应模型下设置 `"minSeconds": 4, "maxSeconds": 30`。
+
+截至 2026-12-19，火山方舟已开放 [Seedance 2.6](https://ark.volcengine.com/region:cn-beijing/model/detail?Id=doubao-seedance-2-6)（720p、1080p、4K）。[Flash](https://ark.volcengine.com/region:cn-beijing/model/detail?Id=doubao-seedance-2-6-flash) 公布了 720p 和 1080p 两档，API 仍标注为即将开放。启用前请确认供应商已支持对应插件的提交协议。[官方说明](https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6?lang=zh)
 
 `openai-video@1.0.17` 和 `video-generation@2.0.18` 统一了画面比例匹配和上游尺寸选择逻辑。
 

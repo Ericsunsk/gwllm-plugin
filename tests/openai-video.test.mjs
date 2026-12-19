@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.17");
+  assert.equal(plugin.meta.version, "1.0.18");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -398,6 +398,8 @@ const durationRanges = [
   ["seedance-2.0-fast", 4, 15],
   ["seedance-2.0-mini", 4, 15],
   ["seedance-2.5", 4, 30],
+  ["seedance-2.6", 4, 30],
+  ["seedance-2.6-flash", 4, 30],
   ["muse-video", 2, 10],
   ["minimax-h3", 5, 15],
   ["happywan-prime", 1, 3600],
@@ -683,6 +685,8 @@ test("published reference count limits apply at submission and allow different m
     ["wan-3.0", 10, 5, 5],
     ["seedance-2.0", 9, 3, 3],
     ["seedance-2.0-mini", 9, 3, 3],
+    ["seedance-2.6", 30, 10, 10],
+    ["seedance-2.6-flash", 10, 5, 5],
     ["minimax-h3", 9, 3, 3],
   ]) {
     const limits = { images, videos, audios };

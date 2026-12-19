@@ -23,6 +23,8 @@ const models = [
   "seedance-2.0-fast",
   "seedance-2.0-mini",
   "seedance-2.5",
+  "seedance-2.6",
+  "seedance-2.6-flash",
   "veo-3.1",
   "wan-3.0",
   "happywan",
