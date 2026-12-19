@@ -16,6 +16,8 @@
         "seedance-2.0-fast",
         "seedance-2.0-mini",
         "seedance-2.5",
+        "seedance-2.6",
+        "seedance-2.6-flash",
         "veo-3.1",
         "wan-3.0",
         "happywan",
@@ -33,12 +35,12 @@
         },
         "openai_video"
       ],
-      "latest": "1.0.17",
+      "latest": "1.0.18",
       "versions": [
         {
-          "version": "1.0.17",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/74b96e8b48a5d827f3d3cdd42a21a39077b8687c/plugins/openai-video/plugin.js",
-          "sha256": "5a7330629bc5912c3b2d1621a5747d83b188aecfd829f7f7842cd6f6e4e2be2f",
+          "version": "1.0.18",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/2f30ef8d5b9143aa5755cfdf7fcc95fee452cc57/plugins/openai-video/plugin.js",
+          "sha256": "12e9fb33246b186ab36a5f977dc9548f81442f13ef9e9d35b0ce14307a8b372e",
           "minApiVersion": 1,
           "kind": "task"
         }
@@ -57,6 +59,8 @@
         "seedance-2.0-fast",
         "seedance-2.0-mini",
         "seedance-2.5",
+        "seedance-2.6",
+        "seedance-2.6-flash",
         "veo-3.1",
         "wan-3.0",
         "happywan",
@@ -74,12 +78,12 @@
         },
         "openai_video"
       ],
-      "latest": "2.0.18",
+      "latest": "2.0.19",
       "versions": [
         {
-          "version": "2.0.18",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/74b96e8b48a5d827f3d3cdd42a21a39077b8687c/plugins/video-generation/plugin.js",
-          "sha256": "b7face645f8713fb3ada9f5d34813ba078617f5f41a58174158a3a9d6b6fd428",
+          "version": "2.0.19",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/2f30ef8d5b9143aa5755cfdf7fcc95fee452cc57/plugins/video-generation/plugin.js",
+          "sha256": "963886e7df14545896568f1437d0cbc38d787b1847f293c3eadd15d30b8c4fe8",
           "minApiVersion": 1,
           "kind": "task"
         }
