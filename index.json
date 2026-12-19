@@ -22,7 +22,8 @@
         "wan-3.0",
         "happywan",
         "happywan-prime",
-        "muse-video"
+        "muse-video",
+        "muse-video-2.0"
       ],
       "protocols": [
         {
@@ -35,12 +36,12 @@
         },
         "openai_video"
       ],
-      "latest": "1.0.18",
+      "latest": "1.0.19",
       "versions": [
         {
-          "version": "1.0.18",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/2f30ef8d5b9143aa5755cfdf7fcc95fee452cc57/plugins/openai-video/plugin.js",
-          "sha256": "12e9fb33246b186ab36a5f977dc9548f81442f13ef9e9d35b0ce14307a8b372e",
+          "version": "1.0.19",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/748495c904ac3ab37c0be58faf12bb7151e42357/plugins/openai-video/plugin.js",
+          "sha256": "21b6ed1ef55191f875150353a8fb88273dfe4745dacf5bafc4e6944f258003f8",
           "minApiVersion": 1,
           "kind": "task"
         }
@@ -65,7 +66,8 @@
         "wan-3.0",
         "happywan",
         "happywan-prime",
-        "muse-video"
+        "muse-video",
+        "muse-video-2.0"
       ],
       "protocols": [
         {
@@ -78,12 +80,12 @@
         },
         "openai_video"
       ],
-      "latest": "2.0.19",
+      "latest": "2.0.20",
       "versions": [
         {
-          "version": "2.0.19",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/2f30ef8d5b9143aa5755cfdf7fcc95fee452cc57/plugins/video-generation/plugin.js",
-          "sha256": "963886e7df14545896568f1437d0cbc38d787b1847f293c3eadd15d30b8c4fe8",
+          "version": "2.0.20",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/748495c904ac3ab37c0be58faf12bb7151e42357/plugins/video-generation/plugin.js",
+          "sha256": "de573e5084a4a2ab04a2d0f1e8d69a4e2d1cc11ec02ddfd8785534b09767e2b0",
           "minApiVersion": 1,
           "kind": "task"
         }
