@@ -10,7 +10,7 @@
 - 运行时代码使用 `MODEL_NAMES`，不得引用导出的 `meta`；`meta.models` 只能用同步生成的字面量列表 `PREVIEW_MODELS`（`tests/marketplace.test.mjs` 强制）。
 - 共享定义只改 `catalog/` 与 `shared/`，然后运行 `npm run sync:catalog`，与同步后的 `plugin.js` 一起提交。不要手改 `BEGIN/END shared video definitions` 之间的内容。
 - 共享模块只能用 `export const` / `export function` 的顶层声明，不能有 `import`、`export class`、`export async function` 或 `export { … }`（`tests/sync-catalog.test.mjs` 强制）。
-- 时长、计费和参考图规则属于各插件自己，不放进共享模块。
+- 时长、计费和参考图规则中与模型相关的部分属于各插件自己；`shared/` 只保留各插件通用的机制（时长区间、素材上限、渠道选项的校验）。
 
 ## 契约
 

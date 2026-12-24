@@ -704,15 +704,26 @@ function videoCompletionSources(body) {
   return [body.output, body.result, body.video, body].filter((source) => source && typeof source === "object" && !Array.isArray(source));
 }
 
+function parseVideoHttpURL(value) {
+  if (typeof value !== "string") return null;
+  const url = value.trim();
+  if (url.length > 64 * 1024 || /%(?![a-f0-9]{2})/i.test(url)) return null;
+  // MoeJS has no URL constructor. Read the authority without rewriting the original URL.
+  const match = /^https?:\/\/(\[[0-9a-f:.]+\]|[^:/?#[\]]+)(?::(\d{1,5}))?(?=[/?#]|$)/i.exec(url);
+  if (!match || Number(match[2]) > 65535) return null;
+  return { url, host: match[1] };
+}
+
+function parseVideoDownloadURL(value) {
+  const parsed = parseVideoHttpURL(value);
+  if (!parsed || !/^[a-z0-9][a-z0-9.-]*$/i.test(parsed.host) || /[\s\\#]/.test(parsed.url)) return null;
+  return parsed;
+}
+
 function firstVideoHttpURL(...values) {
-  // MoeJS has no URL constructor. Accept absolute media URLs without userinfo or fragments.
   for (const value of values) {
-    if (typeof value !== "string") continue;
-    const url = value.trim();
-    if (url.length > 64 * 1024 || /%(?![a-f0-9]{2})/i.test(url)) continue;
-    const match = /^https?:\/\/[a-z0-9][a-z0-9.-]*(?::(\d{1,5}))?(?:[/?][^\s\\#]*)?$/i.exec(url);
-    if (!match || (match[1] && Number(match[1]) > 65535)) continue;
-    return url;
+    const parsed = parseVideoDownloadURL(value);
+    if (parsed) return parsed.url;
   }
   return "";
 }
@@ -722,10 +733,46 @@ function videoDownloadSource(data) {
   return firstVideoHttpURL(data?.download_url, metadata, ...nested, ...topLevel);
 }
 
+// Loopback, link-local, private and unspecified addresses. A name that resolves to one is not detectable here.
+function videoInternalHost(host) {
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  // The resolver reads decimal, octal and hexadecimal parts, and lets the last part fill the remaining bytes.
+  const parts = host.split(".");
+  if (parts.length > 4) return false;
+  let address = 0;
+  for (const [index, part] of parts.entries()) {
+    let number;
+    if (/^0[0-7]+$/.test(part)) {
+      number = parseInt(part, 8);
+    } else if (/^(?:0x[0-9a-f]+|0|[1-9]\d*)$/i.test(part)) {
+      number = Number(part);
+    } else {
+      return false;
+    }
+    const byteCount = index === parts.length - 1 ? 4 - index : 1;
+    const base = 256 ** byteCount;
+    if (number >= base) return false;
+    address = address * base + number;
+  }
+  const first = Math.floor(address / 2 ** 24);
+  const second = Math.floor(address / 2 ** 16) % 256;
+  return (
+    first === 0 ||
+    first === 10 ||
+    first === 127 ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
 function videoRedirectTarget(source, location) {
-  const url = firstVideoHttpURL(location);
-  if (!url || url === source || (/^https:/i.test(source) && /^http:/i.test(url))) return "";
-  return url;
+  const target = parseVideoDownloadURL(location);
+  if (!target || target.url === source || (/^https:/i.test(source) && /^http:/i.test(target.url))) return "";
+  // A redirect may leave the source host only for a public address; a private source host keeps its own redirects.
+  const host = target.host.toLowerCase();
+  if (videoInternalHost(host) && host !== parseVideoHttpURL(source)?.host.toLowerCase()) return "";
+  return target.url;
 }
 
 function videoCacheDirectives(value) {
@@ -957,7 +1004,7 @@ export const meta = {
     en: "Video generation",
     zh: "视频生成",
   },
-  version: "2.0.20",
+  version: "2.0.21",
   author: { name: "QuantumNous" },
   models: PREVIEW_MODELS,
   modelVariants: Object.fromEntries(MODEL_NAMES.map((model) => [model, RESOLUTIONS])),
@@ -1087,8 +1134,14 @@ function submitIntent(req, model, mappedModel) {
 }
 
 function taskID(body) {
-  const value = body && (body.id || body.task_id || body.taskId || body.request_id);
-  return trimmed(value);
+  for (const field of ["id", "task_id", "taskId", "request_id"]) {
+    const value = body?.[field];
+    if (Number.isFinite(value)) return String(value);
+    if (typeof value !== "string") continue;
+    const id = value.trim();
+    if (id) return id;
+  }
+  return "";
 }
 
 function responseStatus(body) {
@@ -1244,6 +1297,40 @@ export function buildQueryRequest(ctx) {
   };
 }
 
+function isIPv6Literal(address) {
+  const sides = address.split("::");
+  if (sides.length > 2) return false;
+  const groups = sides.flatMap((side) => (side ? side.split(":") : []));
+  if (groups[groups.length - 1]?.includes(".")) {
+    const tail = groups.pop();
+    const bytes = tail.split(".");
+    if (!address.endsWith(tail) || bytes.length !== 4 || !bytes.every((byte) => /^(0|[1-9]\d{0,2})$/.test(byte) && Number(byte) <= 255)) return false;
+    groups.push("0", "0");
+  }
+  return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group)) && (sides.length === 2 ? groups.length < 8 : groups.length === 8);
+}
+
+function isVideoResultDomain(host) {
+  try {
+    // Check compatibility characters that can map to authority delimiters.
+    const domain = decodeURIComponent(host).normalize("NFKC");
+    return !/\s/.test(domain) && /^[a-z0-9\u00a0-\uffff][a-z0-9.\u00a0-\uffff-]*$/i.test(domain);
+  } catch {
+    return false;
+  }
+}
+
+function firstVideoResultURL(...values) {
+  for (const value of values) {
+    const parsed = parseVideoHttpURL(value);
+    // oxlint-disable-next-line no-control-regex -- Reject raw control characters in URLs.
+    if (!parsed || /[\s\\\u0000-\u001f\u007f]/.test(parsed.url)) continue;
+    const { url, host } = parsed;
+    if (host.startsWith("[") ? isIPv6Literal(host.slice(1, -1)) : isVideoResultDomain(host)) return url;
+  }
+  return "";
+}
+
 export function parseTaskResult(ctx, body) {
   const status = responseStatus(body);
   const result = { status: status };
@@ -1253,7 +1340,7 @@ export function parseTaskResult(ctx, body) {
   const progress = Number(body && body.progress);
   if (Number.isFinite(progress) && progress >= 0 && progress < 100) result.progress = progress + "%";
   const { nested, metadata, topLevel } = responseVideoURLs(body);
-  const url = trimmed([...nested, metadata, ...topLevel].find(Boolean));
+  const url = firstVideoResultURL(...nested, metadata, ...topLevel);
   if (url) result.url = url;
   return withVideoDownloadState(ctx?.state, body, result);
 }

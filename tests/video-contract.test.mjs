@@ -401,22 +401,42 @@ for (const key of keys) {
     assert.equal(data.download_url, downloadURL);
   });
 
-  test(`${key} recognizes video URL aliases and standard download redirects`, (t) => {
-    const direct = "https://cdn.example/clip.mp4";
+  test(`${key} recognizes video URL aliases, standard redirects and same-host private redirects`, (t) => {
+    const cdnDirect = "https://cdn.example/clip.mp4";
+    const privateSource = "http://10.0.0.5/download";
     const fetch = mockHostFetch(t);
     const cases = [
-      [301, { download_url: "data:video/mp4;base64,AA==", metadata: { url: downloadURL }, output: { url: direct } }],
+      [301, { download_url: "data:video/mp4;base64,AA==", metadata: { url: downloadURL }, output: { url: cdnDirect } }],
       [302, { metadata: { url: "file:///clip.mp4" }, output: { download_url: downloadURL } }],
       [303, { result: { video_url: downloadURL } }],
       [307, { video: { url: downloadURL } }],
       [308, { video_url: downloadURL }],
+      [302, { download_url: privateSource }, privateSource, "http://10.0.0.5/clip.mp4"],
     ];
-    for (const [status, data] of cases) {
+    for (const [status, data, source = downloadURL, direct = cdnDirect] of cases) {
+      const reason = JSON.stringify(data);
       fetch.mockImplementationOnce(() => ({ status, headers: { location: direct } }));
-      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), { url: direct, method: "GET", credentialless: true });
-      assert.equal(fetch.callCount(), 1);
-      assert.equal(fetch.calls[0].arguments[0].url, downloadURL);
+      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), { url: direct, method: "GET", credentialless: true }, reason);
+      assert.equal(fetch.callCount(), 1, reason);
+      assert.equal(fetch.calls[0].arguments[0].url, source, reason);
       fetch.resetCalls();
+    }
+  });
+
+  test(`${key} accepts equivalent public IPv4 redirect addresses`, (t) => {
+    const fetch = mockHostFetch(t);
+    const ctx = { ...content, data: completed };
+    for (const host of ["8.8.8.8", "8.8.2056", "8.526344", "134744072"]) {
+      const url = `https://${host}/clip.mp4`;
+      fetch.mockImplementation(() => ({ status: 302, headers: { Location: url } }));
+      const request = { url, method: "GET", credentialless: true };
+      assert.deepEqual(plugin.buildContentRequest(ctx), request, host);
+
+      const { state } = plugin.parseTaskResult(upstream, completed);
+      assert.equal(state?.videoDownload?.url, url, host);
+      fetch.resetCalls();
+      assert.deepEqual(plugin.buildContentRequest({ ...ctx, state }), request, host);
+      assert.equal(fetch.callCount(), 0, host);
     }
   });
 
@@ -424,8 +444,17 @@ for (const key of keys) {
     const fetch = mockHostFetch(t, () => {
       throw new Error("upstream unavailable");
     });
-    for (const data of [undefined, { download_url: [downloadURL] }, { metadata: { url: "file:///clip.mp4" } }]) {
-      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), fallback);
+    const displayURLs = [
+      "https://[2001:db8::1]/clip.mp4",
+      "https://例子.测试/video.mp4",
+      "https://%E4%BE%8B%E5%AD%90.%E6%B5%8B%E8%AF%95/video.mp4",
+      "https://cdn.example/video.mp4#t=2",
+    ];
+    const invalidSources = [undefined, { download_url: [downloadURL] }, { metadata: { url: "file:///clip.mp4" } }];
+    for (const data of [...invalidSources, ...displayURLs.map((url) => ({ output: { url } }))]) {
+      const reason = JSON.stringify(data);
+      assert.equal(plugin.parseTaskResult(upstream, { ...data, status: "completed" }).state, undefined, reason);
+      assert.deepEqual(plugin.buildContentRequest({ ...content, data }), fallback, reason);
     }
     assert.deepEqual(fetch.calls, []);
     const invalidLocations = [
@@ -437,6 +466,18 @@ for (const key of keys) {
       "http://cdn.example/video",
       "https://cdn.example/%zz",
       "https://cdn.example:99999/clip.mp4",
+      "https://127.0.0.1/clip.mp4",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://10.1.2.3/clip.mp4",
+      "https://172.16.0.1/clip.mp4",
+      "https://192.168.1.1/clip.mp4",
+      "https://0.0.0.0/clip.mp4",
+      "https://localhost/clip.mp4",
+      "https://0177.0.0.1/clip.mp4",
+      "https://0x7f.0.0.1/clip.mp4",
+      "https://2130706433/clip.mp4",
+      "https://127.1/clip.mp4",
+      ...displayURLs,
     ];
     const responses = [
       undefined,
@@ -453,6 +494,10 @@ for (const key of keys) {
       assert.equal(status, "SUCCESS", reason);
       assert.equal(state, undefined, reason);
       assert.deepEqual(plugin.buildContentRequest({ ...ctx, state }), fallback, reason);
+    }
+    for (const url of displayURLs) {
+      const state = { videoDownload: { source: downloadURL, url, expiresAt: Date.now() + 60_000 } };
+      assert.deepEqual(plugin.buildContentRequest({ ...ctx, state }), fallback, url);
     }
   });
 

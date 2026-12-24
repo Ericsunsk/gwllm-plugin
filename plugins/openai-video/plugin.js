@@ -705,15 +705,26 @@ function videoCompletionSources(body) {
   return [body.output, body.result, body.video, body].filter((source) => source && typeof source === "object" && !Array.isArray(source));
 }
 
+function parseVideoHttpURL(value) {
+  if (typeof value !== "string") return null;
+  const url = value.trim();
+  if (url.length > 64 * 1024 || /%(?![a-f0-9]{2})/i.test(url)) return null;
+  // MoeJS has no URL constructor. Read the authority without rewriting the original URL.
+  const match = /^https?:\/\/(\[[0-9a-f:.]+\]|[^:/?#[\]]+)(?::(\d{1,5}))?(?=[/?#]|$)/i.exec(url);
+  if (!match || Number(match[2]) > 65535) return null;
+  return { url, host: match[1] };
+}
+
+function parseVideoDownloadURL(value) {
+  const parsed = parseVideoHttpURL(value);
+  if (!parsed || !/^[a-z0-9][a-z0-9.-]*$/i.test(parsed.host) || /[\s\\#]/.test(parsed.url)) return null;
+  return parsed;
+}
+
 function firstVideoHttpURL(...values) {
-  // MoeJS has no URL constructor. Accept absolute media URLs without userinfo or fragments.
   for (const value of values) {
-    if (typeof value !== "string") continue;
-    const url = value.trim();
-    if (url.length > 64 * 1024 || /%(?![a-f0-9]{2})/i.test(url)) continue;
-    const match = /^https?:\/\/[a-z0-9][a-z0-9.-]*(?::(\d{1,5}))?(?:[/?][^\s\\#]*)?$/i.exec(url);
-    if (!match || (match[1] && Number(match[1]) > 65535)) continue;
-    return url;
+    const parsed = parseVideoDownloadURL(value);
+    if (parsed) return parsed.url;
   }
   return "";
 }
@@ -723,10 +734,46 @@ function videoDownloadSource(data) {
   return firstVideoHttpURL(data?.download_url, metadata, ...nested, ...topLevel);
 }
 
+// Loopback, link-local, private and unspecified addresses. A name that resolves to one is not detectable here.
+function videoInternalHost(host) {
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  // The resolver reads decimal, octal and hexadecimal parts, and lets the last part fill the remaining bytes.
+  const parts = host.split(".");
+  if (parts.length > 4) return false;
+  let address = 0;
+  for (const [index, part] of parts.entries()) {
+    let number;
+    if (/^0[0-7]+$/.test(part)) {
+      number = parseInt(part, 8);
+    } else if (/^(?:0x[0-9a-f]+|0|[1-9]\d*)$/i.test(part)) {
+      number = Number(part);
+    } else {
+      return false;
+    }
+    const byteCount = index === parts.length - 1 ? 4 - index : 1;
+    const base = 256 ** byteCount;
+    if (number >= base) return false;
+    address = address * base + number;
+  }
+  const first = Math.floor(address / 2 ** 24);
+  const second = Math.floor(address / 2 ** 16) % 256;
+  return (
+    first === 0 ||
+    first === 10 ||
+    first === 127 ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
 function videoRedirectTarget(source, location) {
-  const url = firstVideoHttpURL(location);
-  if (!url || url === source || (/^https:/i.test(source) && /^http:/i.test(url))) return "";
-  return url;
+  const target = parseVideoDownloadURL(location);
+  if (!target || target.url === source || (/^https:/i.test(source) && /^http:/i.test(target.url))) return "";
+  // A redirect may leave the source host only for a public address; a private source host keeps its own redirects.
+  const host = target.host.toLowerCase();
+  if (videoInternalHost(host) && host !== parseVideoHttpURL(source)?.host.toLowerCase()) return "";
+  return target.url;
 }
 
 function videoCacheDirectives(value) {
@@ -966,7 +1013,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.19",
+  version: "1.0.20",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,

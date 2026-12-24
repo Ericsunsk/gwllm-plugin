@@ -121,7 +121,7 @@ test("configured multipart counts URLs and files together against model and reso
 });
 
 test("model profiles normalize Seedance variants and enforce fixed duration and Veo quality", () => {
-  assert.equal(plugin.meta.version, "2.0.20");
+  assert.equal(plugin.meta.version, "2.0.21");
   for (const [model, resolutions] of Object.entries(plugin.meta.modelVariants)) {
     for (const resolution of resolutions) {
       const body = { prompt: "p", resolution, images: model === "minimax-h3" ? [image] : [] };
@@ -494,11 +494,29 @@ test("submission and polling URLs distinguish vendor and new_api upstreams", () 
     assert.equal(plugin.buildSubmitRequest(ctx).url, `${prefix}/v1/videos/generations/mapped%2Fprovider-id`);
     assert.equal(plugin.buildQueryRequest({ ...ctx, taskId: "task/id" }).url, `${prefix}/v1/videos/task%2Fid`);
   }
-  for (const field of ["id", "task_id", "taskId", "request_id"]) {
-    assert.equal(plugin.parseSubmitResponse({}, { body: { [field]: "public-gateway-id", status: "queued" } }).taskId, "public-gateway-id");
+});
+
+test("submission selects the first valid upstream task id and preserves the public task id", () => {
+  const cases = [
+    ...["id", "task_id", "taskId", "request_id"].map((field) => [{ [field]: "upstream-id" }, "upstream-id"]),
+    [{ id: 12345 }, "12345"],
+    [{ id: 0, task_id: "fallback" }, "0"],
+    [{ id: {}, task_id: " task-id ", taskId: "other", request_id: "fallback" }, "task-id"],
+    [{ id: true, task_id: "  ", taskId: "other", request_id: "fallback" }, "other"],
+    [{ id: { toString: null }, task_id: [], taskId: Infinity, request_id: "fallback" }, "fallback"],
+  ];
+  for (const [aliases, expected] of cases) {
+    assert.equal(plugin.parseSubmitResponse({}, { body: { ...aliases, status: "queued" } }).taskId, expected, JSON.stringify(aliases));
   }
   assert.equal(plugin.native.taskCreated({}, { task_id: "public-id", data: { id: "private-id" } }).id, "public-id");
-  assert.throws(() => plugin.parseSubmitResponse({}, { body: { status: "queued" } }), /task id/);
+});
+
+test("submission rejects invalid task ids and reports upstream failures", () => {
+  const invalid = [{}, ...[{}, [], true, { toString: null }].map((id) => ({ id }))];
+  for (const aliases of invalid) {
+    assert.throws(() => plugin.parseSubmitResponse({}, { body: { ...aliases, status: "queued" } }), /task id/, JSON.stringify(aliases));
+  }
+  assert.throws(() => plugin.parseSubmitResponse({}, { body: null }), /task id/);
   assert.throws(() => plugin.parseSubmitResponse({}, { body: { id: "id", status: "failed", error: { message: "provider failed" } } }), /provider failed/);
 });
 
@@ -523,6 +541,53 @@ test("polling failure and unknown statuses stay explicit", () => {
 test("Video Generation still requires the artifact for a repeated success", () => {
   const task = { status: "SUCCESS" };
   assert.throws(() => plugin.protocols.openai_responses.renderEvents({}, task, task), /artifact is unavailable/);
+});
+
+test("polling returns only valid HTTP(S) video URLs", () => {
+  for (const url of [
+    "javascript:alert(1)",
+    "data:video/mp4;base64,AA==",
+    "file:///clip.mp4",
+    "https://user@cdn.example/video",
+    "https://user%40cdn.example/video",
+    "https://cdn.example%2Fvideo.mp4",
+    "https://cdn.example%3A443/video.mp4",
+    "https://cdn%EF%BC%A0.example/video.mp4",
+    "https://cdn%C2%A0.example/video.mp4",
+    "https://cdn%C3%28.example/video.mp4",
+    "  ",
+    "https://cdn.example/%zz",
+    "https://cdn.example/video.mp4#%zz",
+    "https://cdn.example/video\u0000.mp4",
+    "https://cdn.example:port/video.mp4",
+    "https://cdn.example:65536/video.mp4",
+    "https://[2001:::1]/video.mp4",
+  ]) {
+    const result = plugin.parseTaskResult({}, { status: "completed", output: { url } });
+    assert.equal(result.status, "SUCCESS", url);
+    assert.equal(result.url, undefined, url);
+  }
+  assert.equal(plugin.parseTaskResult({}, { status: "completed", output: { url: " https://cdn.example/video.mp4 " } }).url, "https://cdn.example/video.mp4");
+  assert.equal(plugin.parseTaskResult({}, { status: "completed", metadata: { url: "https://cdn.example/meta.mp4" } }).url, "https://cdn.example/meta.mp4");
+});
+
+test("polling preserves display video URLs and selects the first valid alias", (t) => {
+  t.mock.property(globalThis, "URL", undefined);
+  const ipv6 = "https://[2001:db8::1]/clip.mp4";
+  const idn = "https://例子.测试/video.mp4";
+  const encodedIDN = "https://%E4%BE%8B%E5%AD%90.%E6%B5%8B%E8%AF%95:8443/video.mp4?sig=%FF%2Fa#t=2";
+  const fragment = "https://cdn.example/video.mp4?sig=a%2Fb#t=2";
+  const cases = [
+    [{ output: { url: `  ${ipv6}  `, video_url: idn }, metadata: { url: fragment } }, ipv6],
+    [{ output: { url: "javascript:alert(1)", video_url: idn }, metadata: { url: fragment } }, idn],
+    [{ output: { url: encodedIDN, video_url: idn } }, encodedIDN],
+    [{ output: { url: " " }, metadata: { url: fragment }, video_url: ipv6 }, fragment],
+    [{ metadata: { url: "https://cdn.example:65536/video.mp4" }, video_url: idn, url: ipv6 }, idn],
+    [{ result: { download_url: "http://[::ffff:192.0.2.1]:8080/clip.mp4" } }, "http://[::ffff:192.0.2.1]:8080/clip.mp4"],
+  ];
+  for (const [data, expected] of cases) {
+    assert.equal(plugin.parseTaskResult({}, { status: "completed", ...data }).url, expected, JSON.stringify(data));
+  }
 });
 
 test("submission rejects a missing model and non-scalar durations instead of falling back", () => {

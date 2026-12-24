@@ -243,6 +243,8 @@ curl https://gateway.example/v1/videos \
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
+`openai-video@1.0.20` 和 `video-generation@2.0.21` 拒绝跨主机跳转到可识别的回环、链路本地和私网地址。私网同主机跳转仍受网关媒体 SSRF 策略约束。`video-generation` 依次检查 `id`、`task_id`、`taskId`、`request_id`，取首个去除首尾空白后非空的字符串或有限数值（含 `0`）作为任务 ID。任务结果仅保留有效的 HTTP(S) 视频链接，支持 IPv6 字面量、国际化域名和媒体片段。
+
 `openai-video@1.0.19` 和 `video-generation@2.0.20` 新增 [Muse Video 2](https://dev.meta.ai/docs/muse-video)（`muse-video-2.0`）。`openai-video` 按秒数和分辨率计费，默认 10 秒、`720p`。`video-generation` 沿用 Muse 系列的按分辨率计费方式，时长由上游决定，适用于支持 `/v1/videos/generations/:model` 的供应商。
 
 `openai-video@1.0.18` 和 `video-generation@2.0.19` 新增 `seedance-2.6` 和 `seedance-2.6-flash`，默认 `720p`、5 秒。按渠道实际支持的档位填写上游 ID 和价格。`video-generation` 沿用 Seedance 的 5 秒限制，支持长视频的渠道可在对应模型下设置 `"minSeconds": 4, "maxSeconds": 30`。
@@ -303,6 +305,8 @@ npm run check
 新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换当前视频插件 `plugin.js` 中标记的共享代码块，并从模型目录生成专供 `meta.models` 使用的静态列表。运行时代码应使用 `MODEL_NAMES`，引用导出的 `meta` 会导致宿主跳过静态预览。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
 
 市场发布和宿主加载使用独立的 `plugins/<key>/plugin.js`，元数据以该文件导出的 `meta` 为准。修改已发布插件必须递增 `meta.version`。新增插件采用同一目录布局并补充行为回归。
+
+轮询得到 `SUCCESS` 后或下载时，如果有有效探测源且缺少可复用直链，两个视频插件会发起探测。两处均使用 `utils.fetch`，探测源主机须在白名单内。白名单涵盖渠道 Base URL 的主机、`meta.allowedHosts` 和渠道 URL 配置中的主机，两个视频插件均未声明后两项。与渠道 Base URL 同主机的探测源可返回跨域的公网 S3 或 CDN 直链，满足缓存条件时可复用。未获准的跨域探测源在下载时同样受限，插件会回退到带渠道鉴权的 `/v1/videos/:id/content`。
 
 下架时删除整个 `plugins/<key>/` 目录，发布该提交后市场索引会移除对应条目。保留目录但缺少 `plugin.js` 会导致校验失败。仓库至少需保留一个插件。重新上架时仍会校验历史版本和源码哈希。
 
