@@ -36,12 +36,12 @@
         },
         "openai_video"
       ],
-      "latest": "1.0.19",
+      "latest": "1.0.20",
       "versions": [
         {
-          "version": "1.0.19",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/748495c904ac3ab37c0be58faf12bb7151e42357/plugins/openai-video/plugin.js",
-          "sha256": "21b6ed1ef55191f875150353a8fb88273dfe4745dacf5bafc4e6944f258003f8",
+          "version": "1.0.20",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/0c2b19fed5abbd99acee88a434a45547448679bf/plugins/openai-video/plugin.js",
+          "sha256": "ff8eb76429f816162e8226909960be4a8fb31d94dd9385fea8ea807d4e0a5e4d",
           "minApiVersion": 1,
           "kind": "task"
         }
@@ -80,12 +80,12 @@
         },
         "openai_video"
       ],
-      "latest": "2.0.20",
+      "latest": "2.0.21",
       "versions": [
         {
-          "version": "2.0.20",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/748495c904ac3ab37c0be58faf12bb7151e42357/plugins/video-generation/plugin.js",
-          "sha256": "de573e5084a4a2ab04a2d0f1e8d69a4e2d1cc11ec02ddfd8785534b09767e2b0",
+          "version": "2.0.21",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/0c2b19fed5abbd99acee88a434a45547448679bf/plugins/video-generation/plugin.js",
+          "sha256": "e3df311955923953b60b51c8b4b8e6de073fb0e42a0faa9e9ce11bd615d2f05c",
           "minApiVersion": 1,
           "kind": "task"
         }
