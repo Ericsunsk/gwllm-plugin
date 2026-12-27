@@ -17,6 +17,7 @@ const VIDEO_MODELS = {
   "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
 };
@@ -26,6 +27,7 @@ const SEEDANCE_RESOLUTIONS = ["480p", "720p", "1080p", "4k"];
 const DEFAULT_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, maxDuration: 30, videoInput: true };
 // Per-resolution Ark input-video token price divided by the no-video rate.
 const VIDEO_INPUT_RATIOS = {
+  "doubao-seedance-2-5-flash-261115": { "480p": 28 / 46, "720p": 28 / 46 },
   "doubao-seedance-2-6-261215": { "720p": 42 / 70, "1080p": 46 / 77, "4k": 19 / 31 },
   "doubao-seedance-2-6-flash-261215": { "480p": 19 / 31, "720p": 17 / 28, "1080p": 15 / 25 },
 };
@@ -335,6 +337,7 @@ const PREVIEW_MODELS = [
   "doubao-seedance-2-0-fast-260128",
   "doubao-seedance-2-0-mini-260615",
   "doubao-seedance-2-5-260628",
+  "doubao-seedance-2-5-flash-261115",
   "doubao-seedance-2-6-261215",
   "doubao-seedance-2-6-flash-261215",
   "doubao-seedream-5-5-261028",
@@ -355,7 +358,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation and Seedream image generation",
     zh: "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成",
   },
-  version: "1.5.2",
+  version: "1.5.3",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: PREVIEW_MODELS,

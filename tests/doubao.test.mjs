@@ -3,6 +3,7 @@ import test from "node:test";
 import { buildSubmitRequest, extractUsage, meta } from "../plugins/doubao/plugin.js";
 
 const models = [
+  { model: "doubao-seedance-2-5-flash-261115", resolutions: ["480p", "720p"], unsupported: "1080p" },
   { model: "doubao-seedance-2-6-261215", resolutions: ["720p", "1080p", "4k"], unsupported: "480p" },
   { model: "doubao-seedance-2-6-flash-261215", resolutions: ["480p", "720p", "1080p"], unsupported: "4k" },
 ];
@@ -17,8 +18,8 @@ function submitContext(model, resolution) {
   };
 }
 
-test("Doubao publishes the official Seedance 2.6 endpoint IDs with their resolution profiles", () => {
-  assert.equal(meta.version, "1.5.2");
+test("Doubao publishes the official Seedance 2.5 Flash and 2.6 endpoint IDs with their profiles", () => {
+  assert.equal(meta.version, "1.5.3");
   for (const entry of models) {
     assert.ok(meta.models.includes(entry.model));
     assert.ok(meta.protocols.find((protocol) => protocol.name === "openai_video").models.includes(entry.model));
@@ -29,7 +30,7 @@ test("Doubao publishes the official Seedance 2.6 endpoint IDs with their resolut
   }
 });
 
-test("Seedance 2.6 models submit to Ark and reject unsupported resolution tiers", () => {
+test("Seedance 2.5 Flash and 2.6 models submit to Ark and reject unsupported resolutions", () => {
   for (const entry of models) {
     const context = submitContext(entry.model, entry.resolutions.at(-1));
     const request = buildSubmitRequest(context);
@@ -52,8 +53,10 @@ test("Seedance 2.6 uses the 30-second reservation profile and records video inpu
   assert.deepEqual(extractUsage(context), { tokens: 5_832_000, resolution: "4k", video_input: "video" });
 });
 
-test("Seedance 2.6 video input uses the official per-resolution token price ratios", () => {
+test("Seedance Flash video input uses the official per-resolution token price ratios", () => {
   const ratios = [
+    ["doubao-seedance-2-5-flash-261115", "480p", 28 / 46],
+    ["doubao-seedance-2-5-flash-261115", "720p", 28 / 46],
     ["doubao-seedance-2-6-261215", "720p", 42 / 70],
     ["doubao-seedance-2-6-261215", "1080p", 46 / 77],
     ["doubao-seedance-2-6-261215", "4k", 19 / 31],

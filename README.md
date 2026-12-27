@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 选择已发布的插件版本并安装、激活，再在渠道中绑定相应插件，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
 
-`doubao@1.5.2` 是基于 QuantumNous 官方 Doubao 插件 `1.5.1` 的自有市场版本，保留原有 Seedance 与 Seedream 能力并加入 Seedance 2.6 系列。`doubao-seedance-2-6-261215` 支持 `720p`、`1080p` 和 `4k`，`doubao-seedance-2-6-flash-261215` 支持 `480p`、`720p` 和 `1080p`，两者时长上限为 30 秒。火山方舟渠道可直接使用这些模型 ID；渠道模型映射也可指向对应的 endpoint ID。含参考视频时，预扣倍率按火山方舟发布的各档位输入视频与非输入视频 token 单价计算，完成结算使用上游回报的 token 数。[模型教程](https://www.volcengine.com/docs/82379/2891502?lang=zh) · [模型价格](https://www.volcengine.com/docs/ark/model-pricing?lang=zh)
+`doubao@1.5.3` 是基于 QuantumNous 官方 Doubao 插件 `1.5.1` 的自有市场版本，保留原有 Seedance 与 Seedream 能力并加入 Seedance 2.5 Flash 和 Seedance 2.6 系列。`doubao-seedance-2-5-flash-261115` 支持 `480p` 和 `720p`；`doubao-seedance-2-6-261215` 支持 `720p`、`1080p` 和 `4k`；`doubao-seedance-2-6-flash-261215` 支持 `480p`、`720p` 和 `1080p`。三者时长上限为 30 秒。火山方舟渠道可直接使用这些模型 ID；渠道模型映射也可指向对应的 endpoint ID。含参考视频时，预扣倍率按火山方舟发布的各档位输入视频与非输入视频 token 单价计算，完成结算使用上游回报的 token 数。[模型教程](https://www.volcengine.com/docs/82379/2891502?lang=zh) · [模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)
 
 两个自定义插件共用[公开模型目录](catalog/models.mjs)，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`seedance-2.6`、`seedance-2.6-flash`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime`、`muse-video` 和 `muse-video-2.0`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六个路由档位。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
 
@@ -245,7 +245,7 @@ curl https://gateway.example/v1/videos \
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
-`doubao@1.5.2` 基于 QuantumNous 官方 Doubao 插件 `1.5.1`，新增 `doubao-seedance-2-6-261215` 和 `doubao-seedance-2-6-flash-261215`。Seedance 2.6 主型号支持 `720p`、`1080p`、`4k`，Flash 支持 `480p`、`720p`、`1080p`，两者最长 30 秒。详情见[火山方舟官方教程](https://www.volcengine.com/docs/82379/2891502?lang=zh)和[模型价格](https://www.volcengine.com/docs/ark/model-pricing?lang=zh)。
+`doubao@1.5.3` 基于 QuantumNous 官方 Doubao 插件 `1.5.1`，新增 `doubao-seedance-2-5-flash-261115`、`doubao-seedance-2-6-261215` 和 `doubao-seedance-2-6-flash-261215`。Seedance 2.5 Flash 支持 `480p`、`720p`；Seedance 2.6 主型号支持 `720p`、`1080p`、`4k`；2.6 Flash 支持 `480p`、`720p`、`1080p`。三者最长 30 秒。详情见[火山方舟官方教程](https://www.volcengine.com/docs/82379/2891502?lang=zh)和[模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)。
 
 `openai-video@1.0.20` 和 `video-generation@2.0.21` 拒绝跨主机跳转到可识别的回环、链路本地和私网地址。私网同主机跳转仍受网关媒体 SSRF 策略约束。`video-generation` 依次检查 `id`、`task_id`、`taskId`、`request_id`，取首个去除首尾空白后非空的字符串或有限数值（含 `0`）作为任务 ID。任务结果仅保留有效的 HTTP(S) 视频链接，支持 IPv6 字面量、国际化域名和媒体片段。
 
