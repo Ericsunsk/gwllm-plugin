@@ -3,6 +3,85 @@
   "name": "gwllm-plugin",
   "plugins": [
     {
+      "key": "doubao",
+      "name": "Doubao",
+      "icon": "Doubao.Color",
+      "description": {
+        "en": "Volcengine Doubao Seedance video generation and Seedream image generation",
+        "zh": "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成"
+      },
+      "models": [
+        "doubao-seedance-1-0-pro-250528",
+        "doubao-seedance-1-0-lite-t2v",
+        "doubao-seedance-1-0-lite-i2v",
+        "doubao-seedance-1-5-pro-251215",
+        "doubao-seedance-2-0-260128",
+        "doubao-seedance-2-0-fast-260128",
+        "doubao-seedance-2-0-mini-260615",
+        "doubao-seedance-2-5-260628",
+        "doubao-seedance-2-6-261215",
+        "doubao-seedance-2-6-flash-261215",
+        "doubao-seedream-5-5-261028",
+        "doubao-seedream-5-0-pro-260628",
+        "doubao-seedream-5-0-flash-260915",
+        "doubao-seedream-5-0-lite-260128",
+        "doubao-seedream-5-0-260128",
+        "doubao-seedream-4-5-251128",
+        "doubao-seedream-4-0-250828"
+      ],
+      "protocols": [
+        {
+          "name": "openai_responses",
+          "supports": [
+            "stream",
+            "sync",
+            "background"
+          ]
+        },
+        {
+          "name": "openai_video",
+          "models": [
+            "doubao-seedance-1-0-pro-250528",
+            "doubao-seedance-1-0-lite-t2v",
+            "doubao-seedance-1-0-lite-i2v",
+            "doubao-seedance-1-5-pro-251215",
+            "doubao-seedance-2-0-260128",
+            "doubao-seedance-2-0-fast-260128",
+            "doubao-seedance-2-0-mini-260615",
+            "doubao-seedance-2-5-260628",
+            "doubao-seedance-2-6-261215",
+            "doubao-seedance-2-6-flash-261215"
+          ]
+        },
+        {
+          "name": "openai_image",
+          "models": [
+            "doubao-seedream-5-5-261028",
+            "doubao-seedream-5-0-pro-260628",
+            "doubao-seedream-5-0-flash-260915",
+            "doubao-seedream-5-0-lite-260128",
+            "doubao-seedream-5-0-260128",
+            "doubao-seedream-4-5-251128",
+            "doubao-seedream-4-0-250828"
+          ]
+        }
+      ],
+      "channelTypes": [
+        54,
+        45
+      ],
+      "latest": "1.5.2",
+      "versions": [
+        {
+          "version": "1.5.2",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/21d87a014da6dffa2f35d11b01cc2bd81fe1ba66/plugins/doubao/plugin.js",
+          "sha256": "9ef476cf102815b57ae8f8ea0af72ded09167a36e5c9b0e2487e8fce45329134",
+          "minApiVersion": 1,
+          "kind": "task"
+        }
+      ]
+    },
+    {
       "key": "openai-video",
       "name": "OpenAI Video",
       "icon": "OpenAI",
