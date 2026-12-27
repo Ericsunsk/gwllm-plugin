@@ -19,6 +19,7 @@
         "doubao-seedance-2-0-fast-260128",
         "doubao-seedance-2-0-mini-260615",
         "doubao-seedance-2-5-260628",
+        "doubao-seedance-2-5-flash-261115",
         "doubao-seedance-2-6-261215",
         "doubao-seedance-2-6-flash-261215",
         "doubao-seedream-5-5-261028",
@@ -49,6 +50,7 @@
             "doubao-seedance-2-0-fast-260128",
             "doubao-seedance-2-0-mini-260615",
             "doubao-seedance-2-5-260628",
+            "doubao-seedance-2-5-flash-261115",
             "doubao-seedance-2-6-261215",
             "doubao-seedance-2-6-flash-261215"
           ]
@@ -70,12 +72,12 @@
         54,
         45
       ],
-      "latest": "1.5.2",
+      "latest": "1.5.3",
       "versions": [
         {
-          "version": "1.5.2",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/21d87a014da6dffa2f35d11b01cc2bd81fe1ba66/plugins/doubao/plugin.js",
-          "sha256": "9ef476cf102815b57ae8f8ea0af72ded09167a36e5c9b0e2487e8fce45329134",
+          "version": "1.5.3",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/c669afcd05bc1a43eaa15389b012c6c61d4d4b40/plugins/doubao/plugin.js",
+          "sha256": "c9c531d3ae6fd6038c875dd62e6766831b5eda69938a73fedf13852a7f8ec39a",
           "minApiVersion": 1,
           "kind": "task"
         }
