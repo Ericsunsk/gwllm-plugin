@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.20");
+  assert.equal(plugin.meta.version, "1.0.21");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -405,6 +405,9 @@ const durationRanges = [
   ["minimax-h3", 5, 15],
   ["happywan-prime", 1, 3600],
   ["veo-3.1", 1, 3600],
+  ["kling-4.0", 3, 30],
+  ["kling-4.0-flash", 3, 20],
+  ["kling-4.5-preview", 3, 45],
 ];
 
 for (const [name, decode] of Object.entries(surfaces)) {
@@ -692,13 +695,16 @@ test("published reference count limits apply at submission and allow different m
     ["seedance-2.6-flash", 10, 5, 5],
     ["muse-video-2.0", 20, 5, 5],
     ["minimax-h3", 9, 3, 3],
+    ["kling-4.0", 10, 5, 0],
+    ["kling-4.0-flash", 10, 5, 0],
+    ["kling-4.5-preview", 9, 0, 0],
   ]) {
     const limits = { images, videos, audios };
     const fields = Object.fromEntries(Object.entries(limits).map(([field, count]) => [field, mediaURLs(field, count)]));
     const intent = surfaces.video({ prompt: "p", ...fields }, model);
     const ctx = { ...base, model, requestBody: intent.requestBody };
     const request = plugin.buildSubmitRequest(ctx);
-    assert.equal(intent.action, "reference_to_video");
+    assert.equal(intent.action, videos || audios ? "reference_to_video" : "image_to_video", model);
     for (const [field, count] of Object.entries(limits)) {
       if (model === "muse-video-2.0") {
         const urlKey = field.slice(0, -1) + "_url";
@@ -707,10 +713,18 @@ test("published reference count limits apply at submission and allow different m
           fields[field].map((url) => ({ [urlKey]: url })),
           model
         );
-      } else assert.deepEqual(request.body[field], fields[field], model);
-      const excessive = surfaces.video({ prompt: "p", ...fields, [field]: mediaURLs(field, count + 1) }, model);
-      const message = new RegExp(`${model} supports at most ${count} reference ${field === "audios" ? "audio files" : field}`);
-      assert.throws(() => plugin.buildSubmitRequest({ ...ctx, requestBody: excessive.requestBody }), message);
+      } else assert.deepEqual(request.body[field], count ? fields[field] : undefined, model);
+      const references = mediaURLs(field, count + 1);
+      const excessive = surfaces.video({ prompt: "p", ...fields, [field]: references }, model);
+      const constraint = count ? `supports at most ${count}` : "does not support";
+      const message = new RegExp(`${model} ${constraint} reference ${field === "audios" ? "audio files" : field}`);
+      const overLimit = { ...ctx, requestBody: excessive.requestBody };
+      assert.throws(() => plugin.buildSubmitRequest(overLimit), message);
+      if (model.startsWith("kling-")) {
+        const option = { images: "maxImages", videos: "maxVideos", audios: "maxAudios" }[field];
+        const config = { models: { [model]: { [option]: references.length } } };
+        assert.deepEqual(plugin.buildSubmitRequest({ ...overLimit, config }).body[field], references, model);
+      }
     }
   }
 });

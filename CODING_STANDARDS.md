@@ -6,11 +6,11 @@
 
 - 每个插件只有一个文件 `plugins/<key>/plugin.js`，目录名必须等于 `meta.key`。
 - 修改已发布插件必须递增 `meta.version`（SemVer）。同一版本号换内容、或版本降级，发布会失败。
-- 递增版本时同步更新测试中的版本断言（`tests/openai-video.test.mjs`、`tests/video-generation.test.mjs`），并在 README「发布状态」补一条说明。
-- 运行时代码使用 `MODEL_NAMES`，不得引用导出的 `meta`；`meta.models` 只能用同步生成的字面量列表 `PREVIEW_MODELS`（`tests/marketplace.test.mjs` 强制）。
-- 共享定义只改 `catalog/` 与 `shared/`，然后运行 `npm run sync:catalog`，与同步后的 `plugin.js` 一起提交。不要手改 `BEGIN/END shared video definitions` 之间的内容。
+- 递增版本时同步更新对应测试中的版本断言，并在 README「发布状态」补一条说明。
+- `openai-video` 的运行时代码使用 `MODEL_NAMES`。静态预览要求 `meta.models` 使用同步生成的字面量列表 `PREVIEW_MODELS`（`tests/marketplace.test.mjs` 强制）。
+- 在 `catalog/` 与 `shared/` 中维护 `openai-video` 的同步定义。运行 `npm run sync:catalog` 生成 `BEGIN/END shared video definitions` 代码块，并将定义与同步后的 `plugin.js` 一起提交。
 - 共享模块只能用 `export const` / `export function` 的顶层声明，不能有 `import`、`export class`、`export async function` 或 `export { … }`（`tests/sync-catalog.test.mjs` 强制）。
-- 时长、计费和参考图规则中与模型相关的部分属于各插件自己；`shared/` 只保留各插件通用的机制（时长区间、素材上限、渠道选项的校验）。
+- 时长、计费和参考素材的模型规则由插件定义。`shared/` 负责通用处理，包括校验时长区间、素材上限和渠道选项。
 
 ## 契约
 

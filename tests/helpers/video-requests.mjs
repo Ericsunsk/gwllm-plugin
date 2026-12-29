@@ -10,7 +10,7 @@ export async function videoTestSuite(key, defaultModel) {
 
 export function videoRequests(plugin, defaultModel) {
   const { openai_video: video, openai_responses: responses } = plugin.protocols;
-  const requests = {
+  return {
     video: (value, model = defaultModel) => video.decodeRequest({ model, body: { kind: "json", value } }),
     responses: (value, model = defaultModel) => responses.decodeRequest({ model, body: { kind: "json", value } }),
     multipart(value, model = defaultModel, files = []) {
@@ -18,6 +18,4 @@ export function videoRequests(plugin, defaultModel) {
       return video.decodeRequest({ model, body: { kind: "multipart", fields, files } });
     },
   };
-  if (plugin.native) requests.native = (value, model = defaultModel) => plugin.native.createTask({ params: { model }, body: { kind: "json", value } });
-  return requests;
 }

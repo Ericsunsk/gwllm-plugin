@@ -1,20 +1,23 @@
-const SEEDANCE = Object.freeze({ family: "seedance", defaultResolution: "720p" });
-const WAN = Object.freeze({ family: "wan", defaultResolution: "720p" });
-const MUSE = Object.freeze({ family: "muse", defaultResolution: "720p", omitUpstreamSize: true });
+const DEFAULT_720P = Object.freeze({ defaultResolution: "720p" });
+const DEFAULT_1080P = Object.freeze({ defaultResolution: "1080p" });
+const MUSE = Object.freeze({ defaultResolution: "720p", omitUpstreamSize: true });
 export const VIDEO_MODELS = Object.freeze({
-  "minimax-h3": Object.freeze({ family: "h3", defaultResolution: "768p" }),
-  "seedance-2.0": SEEDANCE,
-  "seedance-2.0-fast": SEEDANCE,
-  "seedance-2.0-mini": SEEDANCE,
-  "seedance-2.5": SEEDANCE,
-  "seedance-2.6": SEEDANCE,
-  "seedance-2.6-flash": SEEDANCE,
-  "veo-3.1": Object.freeze({ family: "veo", defaultResolution: "720p" }),
-  "wan-3.0": WAN,
-  "happywan": WAN,
-  "happywan-prime": WAN,
+  "minimax-h3": Object.freeze({ defaultResolution: "768p" }),
+  "seedance-2.0": DEFAULT_720P,
+  "seedance-2.0-fast": DEFAULT_720P,
+  "seedance-2.0-mini": DEFAULT_720P,
+  "seedance-2.5": DEFAULT_720P,
+  "seedance-2.6": DEFAULT_720P,
+  "seedance-2.6-flash": DEFAULT_720P,
+  "veo-3.1": DEFAULT_720P,
+  "wan-3.0": DEFAULT_720P,
+  "happywan": DEFAULT_720P,
+  "happywan-prime": DEFAULT_720P,
   "muse-video": MUSE,
   "muse-video-2.0": MUSE,
+  "kling-4.0": DEFAULT_1080P,
+  "kling-4.0-flash": DEFAULT_720P,
+  "kling-4.5-preview": DEFAULT_1080P,
 });
 export const MODEL_NAMES = Object.freeze(Object.keys(VIDEO_MODELS));
 

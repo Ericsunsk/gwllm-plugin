@@ -10,25 +10,19 @@
 https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 ```
 
-选择已发布的插件版本并安装、激活，再在渠道中绑定相应插件，无需重新部署网关。`video-generation` 由本仓库独立维护，主项目不再内嵌其工厂副本；官方内置 Sora、Hailuo 等插件继续由主项目维护。已有相同 key 的安装可通过激活版本更新；本仓库不会自动拉取或修改生产配置。
+选择已发布的插件版本并安装、激活，再在渠道中绑定相应插件，无需重新部署网关。已有相同 key 的安装可通过激活新版本更新。
 
 `doubao@1.5.3` 是基于 QuantumNous 官方 Doubao 插件 `1.5.1` 的自有市场版本，保留原有 Seedance 与 Seedream 能力并加入 Seedance 2.5 Flash 和 Seedance 2.6 系列。`doubao-seedance-2-5-flash-261115` 支持 `480p` 和 `720p`；`doubao-seedance-2-6-261215` 支持 `720p`、`1080p` 和 `4k`；`doubao-seedance-2-6-flash-261215` 支持 `480p`、`720p` 和 `1080p`。三者时长上限为 30 秒。火山方舟渠道可直接使用这些模型 ID；渠道模型映射也可指向对应的 endpoint ID。含参考视频时，预扣倍率按火山方舟发布的各档位输入视频与非输入视频 token 单价计算，完成结算使用上游回报的 token 数。[模型教程](https://www.volcengine.com/docs/82379/2891502?lang=zh) · [模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)
 
-两个自定义插件共用[公开模型目录](catalog/models.mjs)，包括 `minimax-h3`、`seedance-2.0`、`seedance-2.0-fast`、`seedance-2.0-mini`、`seedance-2.5`、`seedance-2.6`、`seedance-2.6-flash`、`veo-3.1`、`wan-3.0`、`happywan`、`happywan-prime`、`muse-video` 和 `muse-video-2.0`。每个模型均提供 `480p`、`720p`、`768p`、`1080p`、`1440p` 和 `4k` 六个路由档位。H3 默认使用 `768p`，其他模型默认使用 `720p`。各档位对应的上游模型 ID 在渠道中配置，插件按原样转发。
-
-`video-generation@2.0.5` 和 `openai-video@1.0.4` 新增的两个 HappyWan 模型沿用各自的 `wan-3.0` 配置。`video-generation` 只按分辨率计费，时长由上游决定。`openai-video` 按秒数和分辨率计费，默认 5 秒。请按渠道实际支持的档位配置上游模型映射及价格。
-
-`video-generation@2.0.0` 统一公开模型 ID，是破坏性变更。市场仅提供当前版本，`1.1.0` 不再列于安装索引。升级前需将渠道公开模型列表、分辨率映射键和相应插件价格键改为新 ID；不提供旧名称别名或自动迁移。旧任务保留提交时的模型身份，切换版本前请参照下方兼容性说明。
-
-官方 Hailuo 声明的 `MiniMax-H3` 与这里的 `minimax-h3` 仅大小写不同，当前宿主会拒绝同时启用。使用这些自定义插件前，需由管理员手动停用 Hailuo，再激活自定义插件；本仓库不会自动修改原生插件、宿主规则或启用状态。
-
 ## OpenAI Video
 
-`openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询。下载时按需解析重定向，回退路径为 `GET/HEAD /v1/videos/:id/content`。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。上游为厂商或另一 New API 网关时均使用这些标准接口。`/v1/videos/generations/:model` 是 `video-generation` 的提交接口。
+`openai-video` 通过 `POST /v1/videos` 提交、`GET /v1/videos/:id` 查询。下载时按需解析重定向，回退路径为 `GET/HEAD /v1/videos/:id/content`。也支持宿主 `/v1/responses` 的 stream、sync、background 模式。上游厂商和另一 New API 网关均使用 OpenAI Videos 接口。
 
-`openai-video` 将渠道映射的上游 ID 写入 `body.model`，按 `seconds` 和 `resolution` 计费。与 `video-generation` 共用公开模型时，可在 `<pluginKey>::<model>` 下单独配置价格。
+插件按 `seconds` 和 `resolution` 计费。按渠道实际支持的档位配置上游模型映射和价格，插件将映射的上游 ID 写入 `body.model`。[公开模型目录](catalog/models.mjs)
 
-`seconds` 和别名 `duration` 双写时必须相同。省略时长时优先使用渠道的 `defaultSeconds`，否则 `muse-video-2.0` 使用 10 秒，其他模型使用 5 秒。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。 [渠道配置](#按渠道配置上游视频参数)
+宿主会拒绝同时启用声明了 `MiniMax-H3` 的内置 Hailuo 和声明了 `minimax-h3` 的 `openai-video`。激活 `openai-video` 前，先在网关后台停用 Hailuo。
+
+`seconds` 和别名 `duration` 双写时必须相同。省略时长时优先使用渠道的 `defaultSeconds`，否则 `muse-video-2.0` 使用 10 秒，其他模型使用 5 秒。时长必须是 1–3600 的整数。下表列出模型默认限制。`happywan-prime` 和 `veo-3.1` 默认接受 1–3600 秒，实际可用时长由供应商决定。[渠道配置](#按渠道配置上游视频参数)
 
 | 模型                 | 时长（秒） | 默认参考素材限制                         |
 | -------------------- | ---------- | ---------------------------------------- |
@@ -46,7 +40,7 @@ https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json
 
 `minimax-h3` 的 `1080p` 和 `1440p` 建议三类素材合计最多 12 项。插件只在 `768p` 设置默认数量上限。
 
-`size` 和 `resolution` 均接受分辨率名或表内的横竖尺寸。两者同时提供时必须属于同一档位，明确尺寸的方向也必须一致。实际可用档位取决于渠道映射。两代 Muse Video 默认省略出站 `size`，所选档位用于路由和计费。其他模型默认保留明确的像素尺寸，例如 `size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。下表列出各档的缺省像素尺寸。
+`size` 和 `resolution` 均接受分辨率名或表内的横竖尺寸。两者同时提供时必须属于同一档位，明确尺寸的方向也必须一致。各模型均有下表所列的六个路由档位。`minimax-h3` 默认使用 `768p`，可灵模型的默认档位见下文，其余模型默认使用 `720p`。两代 Muse Video 默认省略出站 `size`，所选档位用于路由和计费。其他模型默认保留明确的像素尺寸，例如 `size=720p` 配合 `resolution=720x1280` 会发送竖屏 `720x1280`。
 
 | 分辨率 | 默认出站尺寸 |
 | ------ | ------------ |
@@ -121,9 +115,25 @@ curl https://gateway.example/v1/videos \
 
 上游须支持所用的参考字段和请求格式，以及 OpenAI Videos 任务对象和内容下载契约。真实供应商端到端支持仍待验证。
 
+## 可灵视频
+
+三款模型通过 `openai-video` 的 OpenAI Videos 兼容渠道提交和查询，接入可灵原生 API 时由兼容上游转换请求和任务格式。
+
+三款默认时长均为 5 秒，渠道可覆盖时长和参考素材上限。[渠道配置](#按渠道配置上游视频参数)
+
+| 模型                | 默认分辨率 | 时长（秒） | 参考图上限 | 参考视频上限 | 参考音频上限 |
+| ------------------- | ---------- | ---------- | ---------- | ------------ | ------------ |
+| `kling-4.0`         | `1080p`    | 3–30       | 10         | 5            | 0            |
+| `kling-4.0-flash`   | `720p`     | 3–20       | 10         | 5            | 0            |
+| `kling-4.5-preview` | `1080p`    | 3–45       | 9          | 0            | 0            |
+
+上述六个路由档位按兼容渠道实际支持的规格配置映射。可灵原生 API 为 `kling-4.0` 提供 `720p`、`1080p` 和 `4k`，为 `kling-4.0-flash` 提供 `720p`，为 `kling-4.5-preview` 提供 `480p` 草稿和 `1080p` 成片。[可灵官方视频能力表](https://kling.ai/document-api/guides/capability-map/video.md)
+
+与内置可灵插件共用模型 ID 时，将带 `videos` 等参考字段的 `/v1/videos` 请求发往仅含 `openai-video` 兼容渠道的独立分组。内置插件会忽略这些字段。按 `<pluginKey>::<model>` 分别定价，例如 `openai-video::kling-4.0`。
+
 ## 按渠道配置上游视频参数
 
-在支持 `DriverContext.config` 的网关中，打开 type-61 任务插件渠道的「插件配置」。`defaults` 提供渠道共用的出站格式，`models` 以小写公开模型 ID 为键设置该模型的格式和限制。每项格式依次采用模型显式值、渠道 `defaults`、插件原值。配置适用于该渠道的 Videos、Responses 和 `video-generation` 原生提交。type-60 New API 渠道使用插件原值。
+在支持 `DriverContext.config` 的网关中，打开 type-61 任务插件渠道的「插件配置」。`defaults` 提供渠道共用的出站格式，`models` 以小写公开模型 ID 为键设置该模型的格式和限制。每项格式依次采用模型显式值、渠道 `defaults`、插件原值。配置适用于该渠道的 Videos 和 Responses 提交。type-60 New API 渠道使用插件原值。
 
 此 `openai-video` 渠道用 `resolution` 发送档位名，用 `images` 数组发送参考图。
 
@@ -159,9 +169,9 @@ curl https://gateway.example/v1/videos \
 | `autoAspectRatioMode`                       | 选中 `auto` 时，`send` 发送比例字段（默认），`omit` 省略比例字段                                |
 | `resolutionCase`                            | `preserve` 沿用插件原有的档位大小写，`lower` 转为小写，`upper` 转为大写                         |
 | `submitFormat`                              | `auto` 沿用插件原有的格式选择，`json` 或 `multipart` 固定上游提交格式                           |
-| `durationField`                             | 计秒模型用 `seconds` 或 `duration` 发送秒数                                                     |
+| `durationField`                             | 用 `seconds` 或 `duration` 发送秒数                                                             |
 | `imageField`、`videoField`                  | 选择参考素材表中对应类型的字段名，可加一层 `[]`                                                 |
-| `audioField`                                | `openai-video` 自定义上游参考音频的顶层字段名，缺省时采用对应模型的出站规则                     |
+| `audioField`                                | 自定义上游参考音频的顶层字段名，缺省时采用对应模型的出站规则                                    |
 | `imageFormat`、`videoFormat`、`audioFormat` | JSON 出站时，`preserve` 沿用归一化后的形态，`array` 总是使用数组，`scalar` 以单值发送并拒绝多项 |
 
 三个素材格式选项还支持 `urlObjects`，按素材类型发送含 `image_url`、`video_url` 或 `audio_url` 的对象数组，例如 `"reference_images": [{"image_url": "https://media.example/first.png"}]`。这是 `openai-video` 直连 Muse Video 2 厂商时的默认格式。采用 URL 字符串数组的供应商可将对应的格式改为 `array`。
@@ -170,15 +180,15 @@ curl https://gateway.example/v1/videos \
 
 `audioField` 以英文字母开头，主体为 1–64 个英文字母、数字、下划线或连字符，末尾可加一层 `[]`，例如 `sound-urls[]`。插件在提交前拒绝与模型、提示词、时长、尺寸或其他素材等保留字段冲突的名称。
 
-`resolutionCase` 只处理实际发送的档位名，例如 `1080p` 和 `4K`。`video-generation` 的 H3 和 Seedance 系列可配置时长。其余模型忽略 `defaults.durationField`。
+`resolutionCase` 只处理实际发送的档位名，例如 `1080p` 和 `4K`。
 
-固定为 JSON 时，宿主将上传文件编码为 data URL。`openai-video` 的 `preserve` 以单值发送归一化后的单个 URL 或上传文件，以数组发送仍为数组的 URL 或多份上传。Responses 合并并去重后的单张图片归一化为单值。入站和出站字段名的 `[]` 后缀只影响字段名。`video-generation` 的 `preserve` 沿用 `images` 数组。两插件的数组均保留素材顺序。固定为 multipart 时，纯文本、URL 和上传文件均可提交，多个 URL 使用重复部件。只有 `openai-video` 支持参考视频和音频的字段及形态配置。
+固定为 JSON 时，宿主将上传文件编码为 data URL。`preserve` 保留归一化后的单值或数组形态及素材顺序。Responses 合并并去重后的单张图片归一化为单值。字段名的 `[]` 后缀只影响名称。固定为 multipart 时，纯文本、URL 和上传文件均可提交，多个 URL 使用重复部件。
 
-- `maxImages`、`maxVideos`、`maxAudios` 逐项替换模型的默认数量上限，`0` 禁用可选素材。`openai-video` 可用正数上限开启协议支持的素材，其 `maxReferences` 限制图、视频和音频的合计数量，URL 和文件均计入。`video-generation` 用 `maxImages` 限制全部参考图。
-- `minImages` 设置参考图最少数量，URL 和上传文件合计。`muse-video` 在 `openai-video` 中与 H3 在 `video-generation` 中的最低值为 `1`，其余模型为 `0`。`maxReferencesByResolution` 用小写档位名逐项替换 `openai-video` 的 `maxReferences` 或 `video-generation` 的 `maxImages`。`openai-video` 的图、视频和音频各类上限同时生效。
-- `minSeconds`、`maxSeconds`、`defaultSeconds` 及 `allowedSeconds` 元素均为 1–3600 的整数。`allowedSeconds` 必须非空且元素唯一，提交的秒数必须在列表内。显式端点必须涵盖全部列表值，省略的端点采用列表最小值或最大值。`video-generation` 的 Seedance 默认只接受 5 秒，可直接设置 `allowedSeconds: [5, 8, 10]` 来替换。
-- 计秒模型可用 `maxSecondsByResolution` 逐项替换档位的最长时长，取值同样为 1–3600 的整数秒。`allowedSeconds` 与档位上限同时生效。素材和时长的档位表只覆盖列出的档位，其余档位使用模型级配置或插件原值。
-- 省略请求时长时使用 `defaultSeconds`，缺省时采用模型默认值。配置的默认值必须符合显式设置的模型级时长端点和允许列表。所选档位排除这个默认值时，客户端须明确请求允许的秒数。`video-generation` 将 `null` 和空字符串视为省略，优先采用有值的 `duration`，其次是 `seconds`。
+- `maxImages`、`maxVideos`、`maxAudios` 逐项替换模型的默认数量上限。`0` 禁用可选素材，正数可开启上游协议支持的素材。`maxReferences` 限制三类素材的合计数量，与各类上限同时生效。URL 和上传文件均计入。
+- `minImages` 设置参考图最少数量。`muse-video` 默认为 `1`，其余模型为 `0`。`maxReferencesByResolution` 用小写档位名逐项替换 `maxReferences`。
+- `minSeconds`、`maxSeconds`、`defaultSeconds` 及 `allowedSeconds` 元素均为 1–3600 的整数。`allowedSeconds` 必须非空且元素唯一，提交的秒数必须在列表内。显式端点必须涵盖全部列表值，省略的端点采用列表最小值或最大值。
+- `maxSecondsByResolution` 逐项替换档位的最长时长，取值同样为 1–3600 的整数秒。`allowedSeconds` 与档位上限同时生效。素材和时长的档位表只覆盖列出的档位，其余档位使用模型级配置或插件原值。
+- `defaultSeconds` 必须符合显式设置的模型级时长端点和允许列表。所选档位排除这个默认值时，客户端须明确请求允许的秒数。
 
 下面的 `openai-video` 渠道固定发送大写档位和 JSON。Seedance 至少需要两张参考图，`1080p` 档最多接收三项参考素材，允许 5 或 8 秒。该档省略时长时使用 5 秒。
 
@@ -198,17 +208,17 @@ curl https://gateway.example/v1/videos \
 
 网关在保存时校验模型 ID、字段名和单项取值。插件按请求档位校验素材限制，实际出站为 JSON 且 `imageFormat` 为 `scalar` 时最多接收一张图。`minImages` 超过有效上限时，错误会指出冲突的配置、公开模型与档位。
 
-插件发现配置冲突或请求超出素材限制时，在预扣前返回 HTTP 400。JSON 文件内联预检需要升级网关。升级后，网关在预扣前检查单件大小、合计大小和插件声明的上限。`video-generation` 为单件设置 20 MiB 上限。超限时 `/v1/videos` 返回 HTTP 400 `plugin_request_invalid`，请求当场结束，跳过重试、上游提交和任务创建。
+插件发现配置冲突或请求超出素材限制时，在预扣前返回 HTTP 400。支持 JSON 文件内联预检的网关会在预扣前检查单件和合计大小。超限时 `/v1/videos` 返回 HTTP 400 `plugin_request_invalid`，请求当场结束。
 
 仍在预扣后处理 JSON 文件内联的网关可能在超限后重试其他可用渠道。备用渠道提交成功时会创建任务并计费。请求最终失败时可能返回 HTTP 500，已预扣的钱包和令牌额度全额退还。
 
-预扣采用实际发送的时长，出站字段和形态可独立于选路和计费档位配置。`openai-video` 按上游报告的 `(0, 3600]` 秒结算，接受正小数。`video-generation` 采用提交档位的有效区间内的整数秒，包含区间内未列于 `allowedSeconds` 的值。结算区间在提交时保存。旧任务没有区间快照时使用模型默认区间。缺少有效报告时保留预扣秒数。
+预扣采用实际发送的时长，出站字段和形态可独立于选路和计费档位配置。`openai-video` 按上游报告的 `(0, 3600]` 秒结算，接受正小数。缺少有效报告时保留预扣秒数。
 
-两插件从完成响应顶层及 `output`、`result`、`video` 中依次查找有效的 `resolution`、`size` 或同一对象内的 `width` 和 `height`。方形及超宽尺寸可按档位表的短边识别，例如 `720x720` 和 `1680x720` 均属于 `720p`。缺少有效尺寸时保留预扣档位。
+插件从完成响应顶层及 `output`、`result`、`video` 中依次查找有效的 `resolution`、`size` 或同一对象内的 `width` 和 `height`。方形及超宽尺寸可按档位表的短边识别，例如 `720x720` 和 `1680x720` 均属于 `720p`。缺少有效尺寸时保留预扣档位。
 
 ### 画面比例
 
-此配置可用于任一插件的供应商渠道。两个模型都发送档位名。缺省时，Seedance 2.0 发送 `ratio: "auto"`，Seedance 2.0 Fast 省略比例字段，由上游决定画面比例。
+以下渠道配置让两个模型都发送档位名。请求省略比例时，Seedance 2.0 发送 `ratio: "auto"`，Seedance 2.0 Fast 省略比例字段，由上游决定画面比例。
 
 ```json
 {
@@ -232,11 +242,9 @@ curl https://gateway.example/v1/videos \
 
 请求顶层或 `metadata` 的 `aspect_ratio` 或 `ratio` 优先，其次是明确像素尺寸、模型默认比例、缺省出站像素尺寸。显式 `auto` 可覆盖数值默认比例，与明确像素同用时则按像素比例匹配名单。`854x480` 视为 `16:9`，`1280x768` 视为 `5:3`，竖向尺寸采用对应的倒数。比例别名相互冲突、数值比例与明确像素冲突或超出名单时，插件在预扣前拒绝。设置名单后，若只发送档位或省略尺寸，客户端须明确提供比例或像素尺寸，或者为模型设置默认比例。
 
-启用比例后，`video-generation` 在所有出站模式校验 `resolution`、`size` 和 `metadata.resolution`。档位必须相同，明确像素尺寸也须一致。`resolution: "720p"` 可与 `metadata.resolution: "720x1280"` 合用为竖屏。若同时设置 `resolution: "720p"` 和 `size: "1080p"`，会在预扣前拒绝。
-
 需要发送比例字段时，插件依次采用 `aspectRatioField`、客户端的比例别名或 `aspect_ratio`。选中 `auto` 时，`send` 仅在顶层发送一次，`omit` 则清除顶层与 `metadata` 的比例字段。选中数值比例且按像素出站时，只有配置了 `aspectRatioField` 才会额外发送比例字段。
 
-`sizeMode: "resolution"` 发送档位名，`sizeMode: "omit"` 及 Muse Video 的默认行为省略尺寸。选中 `auto` 且客户端省略尺寸时，像素出站省略尺寸字段。选中 `auto` 且客户端明确给出档位时，默认按像素出站的 `openai-video` 普通模型按 `sizeField` 和 `resolutionCase` 发送该档位。此时若显式设置 `sizeMode: "pixels"`，两插件均在预扣前拒绝，可改用 `resolution` 或 `omit`。选路和预扣采用所选档位及适用秒数。
+`sizeMode: "resolution"` 发送档位名，`sizeMode: "omit"` 及 Muse Video 的默认行为省略尺寸。选中 `auto` 且客户端省略尺寸时，像素出站省略尺寸字段。客户端明确给出档位时，默认按像素出站的模型按 `sizeField` 和 `resolutionCase` 发送该档位。此时若显式设置 `sizeMode: "pixels"`，插件会在预扣前拒绝，可改用 `resolution` 或 `omit`。选路和预扣采用所选档位及适用秒数。
 
 选中数值比例时，像素出站优先使用档位表中的横向或竖向尺寸，其他比例按档位短边生成，任一边最多 3840 像素。尺寸无法表达所选比例时，可改用 `sizeMode: "resolution"` 或 `"omit"`，通过比例字段传递。请求使用像素尺寸时，请选择档位表内的尺寸。请求方形或超宽画面时，建议同时给出档位和比例，例如 `{"size":"720p","aspect_ratio":"1:1"}`。
 
@@ -246,6 +254,12 @@ curl https://gateway.example/v1/videos \
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
 `doubao@1.5.3` 基于 QuantumNous 官方 Doubao 插件 `1.5.1`，新增 `doubao-seedance-2-5-flash-261115`、`doubao-seedance-2-6-261215` 和 `doubao-seedance-2-6-flash-261215`。Seedance 2.5 Flash 支持 `480p`、`720p`；Seedance 2.6 主型号支持 `720p`、`1080p`、`4k`；2.6 Flash 支持 `480p`、`720p`、`1080p`。三者最长 30 秒。详情见[火山方舟官方教程](https://www.volcengine.com/docs/82379/2891502?lang=zh)和[模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)。
+
+`openai-video@1.0.21` 新增 `kling-4.0`、`kling-4.0-flash` 和 `kling-4.5-preview`。[可灵视频渠道配置](#可灵视频)
+
+`video-generation` 已从市场索引下架，最后发布的版本为 `2.0.21`。已安装的实例由管理员在各网关后台清理。
+
+### 历史版本记录
 
 `openai-video@1.0.20` 和 `video-generation@2.0.21` 拒绝跨主机跳转到可识别的回环、链路本地和私网地址。私网同主机跳转仍受网关媒体 SSRF 策略约束。`video-generation` 依次检查 `id`、`task_id`、`taskId`、`request_id`，取首个去除首尾空白后非空的字符串或有限数值（含 `0`）作为任务 ID。任务结果仅保留有效的 HTTP(S) 视频链接，支持 IPv6 字面量、国际化域名和媒体片段。
 
@@ -285,7 +299,11 @@ curl https://gateway.example/v1/videos \
 
 `openai-video@1.0.5` 修复了同时指定分辨率名和像素尺寸时丢失竖屏方向的问题。`video-generation@2.0.6` 在完成结算时分别从 `output`、`result`、`video` 和响应顶层读取有效时长与分辨率。通过 OpenAI Videos multipart 同时提交 `input_reference` URL 和文件时，厂商与 `new_api` 上游均会收到两种参考图。
 
+`openai-video@1.0.4` 和 `video-generation@2.0.5` 新增 `happywan` 和 `happywan-prime`，沿用各自的 `wan-3.0` 配置。
+
 `video-generation@2.0.4` 修复 `new_api` 上游的内容下载路径，改用宿主标准 `/v1/videos/:id/content`；带上传参考图的提交改为 JSON 文件占位符，由宿主内联后交给上游插件的 native JSON 解码，厂商上游仍使用 multipart。Veo 完成响应给出有效分辨率时，同时更新 `resolution` 和 `quality` 用量事实；分辨率缺失或无效时保留提交时的预留事实。
+
+`video-generation@2.0.0` 统一公开模型 ID。由 `1.1.0` 升级时，渠道公开模型列表、分辨率映射键和插件价格键都需手动切换到新 ID。
 
 ## 兼容性
 
@@ -304,13 +322,13 @@ npm run check
 
 测试和契约校验全部在本仓库运行。`contract/v1.schema.json` 和 `contract/v1.d.ts` 是与当前宿主源码匹配的完整快照，从宿主 `docs/plugin-api/` 成对、逐字节复制。宿主契约验证包含实际网关的 MoeJS 编译和协议回归。计费数值字段描述遵循「计费对象 + 单价」，单位保留在 `unit`。
 
-两个视频插件共用 `catalog/models.mjs` 中的公开模型 ID、系列和默认分辨率，以及 `catalog/resolutions.mjs` 中的分辨率与像素尺寸。`shared/video-input.mjs` 处理参考字段、Responses 文本和图片提取、multipart 元数据解析和供应商渠道配置。`shared/video-output.mjs` 处理视频下载、流式事件和最终输出。各插件单独定义时长、计费和参考素材规则。
+`openai-video` 的公开模型 ID 和默认分辨率定义在 `catalog/models.mjs`，分辨率与像素尺寸定义在 `catalog/resolutions.mjs`。`shared/video-input.mjs` 处理参考字段、Responses 文本和图片提取、multipart 元数据解析和渠道配置。`shared/video-output.mjs` 处理任务结果和视频下载。`plugins/openai-video/plugin.js` 定义模型的时长、计费和参考素材规则，并负责 Responses 输出与流式事件。
 
-新增同系列模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令只替换当前视频插件 `plugin.js` 中标记的共享代码块，并从模型目录生成专供 `meta.models` 使用的静态列表。运行时代码应使用 `MODEL_NAMES`，引用导出的 `meta` 会导致宿主跳过静态预览。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
+新增模型时，在 `catalog/models.mjs` 中添加一项，运行 `npm run sync:catalog`，再更新 `tests/video-contract.test.mjs` 中的公开契约和相应行为用例。同步命令更新 `plugins/openai-video/plugin.js` 中标记的共享代码块，并从模型目录生成专供 `meta.models` 使用的静态列表。运行时代码应使用 `MODEL_NAMES`，引用导出的 `meta` 会导致宿主跳过静态预览。将公共定义与同步后的源码一起提交。`npm run check` 会检查同步状态，并验证各档位的横竖尺寸、模型路由和计费结果。
 
 市场发布和宿主加载使用独立的 `plugins/<key>/plugin.js`，元数据以该文件导出的 `meta` 为准。修改已发布插件必须递增 `meta.version`。新增插件采用同一目录布局并补充行为回归。
 
-轮询得到 `SUCCESS` 后或下载时，如果有有效探测源且缺少可复用直链，两个视频插件会发起探测。两处均使用 `utils.fetch`，探测源主机须在白名单内。白名单涵盖渠道 Base URL 的主机、`meta.allowedHosts` 和渠道 URL 配置中的主机，两个视频插件均未声明后两项。与渠道 Base URL 同主机的探测源可返回跨域的公网 S3 或 CDN 直链，满足缓存条件时可复用。未获准的跨域探测源在下载时同样受限，插件会回退到带渠道鉴权的 `/v1/videos/:id/content`。
+`openai-video` 在轮询得到 `SUCCESS` 后或下载时，如果有有效探测源且缺少可复用直链，会用 `utils.fetch` 探测渠道 Base URL 同主机的地址。该地址可返回跨域的公网 S3 或 CDN 直链，满足缓存条件时可复用。探测受限或失败时，插件会回退到带渠道鉴权的 `/v1/videos/:id/content`。
 
 下架时删除整个 `plugins/<key>/` 目录，发布该提交后市场索引会移除对应条目。保留目录但缺少 `plugin.js` 会导致校验失败。仓库至少需保留一个插件。重新上架时仍会校验历史版本和源码哈希。
 

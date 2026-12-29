@@ -11,5 +11,5 @@ export async function pluginKeys(root) {
 
 export async function videoPluginKeys() {
   const keys = await pluginKeys(join(import.meta.dirname, ".."));
-  return keys.filter((key) => key === "openai-video" || key === "video-generation");
+  return keys.filter((key) => key === "openai-video");
 }

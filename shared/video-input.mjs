@@ -64,10 +64,12 @@ export const VIDEO_REFERENCE_OPTIONS = {
   },
 };
 
-export function videoOutboundSchema(imageOnly) {
-  const { image, video, audio } = VIDEO_REFERENCE_OPTIONS;
-  return imageOnly ? { ...VIDEO_OUTBOUND_OPTIONS, ...image } : { ...VIDEO_OUTBOUND_OPTIONS, ...image, ...video, ...audio };
-}
+const VIDEO_OUTBOUND_SCHEMA = {
+  ...VIDEO_OUTBOUND_OPTIONS,
+  ...VIDEO_REFERENCE_OPTIONS.image,
+  ...VIDEO_REFERENCE_OPTIONS.video,
+  ...VIDEO_REFERENCE_OPTIONS.audio,
+};
 
 export function videoSecondsInRange(seconds, [min, max] = VIDEO_DURATION_BOUNDS) {
   return Number.isInteger(seconds) && seconds >= min && seconds <= max;
@@ -80,7 +82,7 @@ export function parseVideoSeconds(value) {
   return seconds;
 }
 
-export function videoChannelConfig(models, { imageOnly = false, capabilities, resolutions }) {
+export function videoChannelConfig(models, { capabilities, resolutions }) {
   function limitsByResolution(limit, title) {
     const properties = Object.fromEntries(resolutions.map((resolution) => [resolution, { ...limit, title: resolution }]));
     return { type: "object", title, properties };
@@ -90,13 +92,12 @@ export function videoChannelConfig(models, { imageOnly = false, capabilities, re
   const [minimum, maximum] = VIDEO_DURATION_BOUNDS;
   const duration = { type: "integer", minimum, maximum };
   const aspectRatio = { type: "string", pattern: VIDEO_ASPECT_RATIO_PATTERN.source, examples: ["16:9", "9:16", "1:1", "21:9", "auto"] };
-  const outbound = videoOutboundSchema(imageOnly);
   const modelProperties = {};
   for (const model of models) {
-    const { seconds, requiresImage } = capabilities(model);
+    const { requiresImage } = capabilities(model);
     const imageCount = { ...count, minimum: requiresImage ? 1 : 0 };
     const properties = {
-      ...outbound,
+      ...VIDEO_OUTBOUND_SCHEMA,
       defaultAspectRatio: { ...aspectRatio, title: { en: "Default aspect ratio", zh: "默认宽高比" } },
       allowedAspectRatios: {
         type: "array",
@@ -108,26 +109,22 @@ export function videoChannelConfig(models, { imageOnly = false, capabilities, re
       minImages: { ...imageCount, title: { en: "Minimum reference images", zh: "参考图数量下限" } },
       maxImages: { ...imageCount, title: { en: "Maximum reference images", zh: "参考图数量上限" } },
       maxReferencesByResolution: limitsByResolution(imageCount, { en: "Maximum references by resolution", zh: "按分辨率设置参考素材数量上限" }),
-    };
-    if (!imageOnly) {
-      properties.maxVideos = { ...count, title: { en: "Maximum reference videos", zh: "参考视频数量上限" } };
-      properties.maxAudios = { ...count, title: { en: "Maximum reference audio files", zh: "参考音频数量上限" } };
-      properties.maxReferences = { ...imageCount, title: { en: "Maximum total references", zh: "参考素材总数上限" } };
-    }
-    if (seconds) {
-      properties.minSeconds = { ...duration, title: { en: "Minimum duration (seconds)", zh: "最短时长（秒）" } };
-      properties.maxSeconds = { ...duration, title: { en: "Maximum duration (seconds)", zh: "最长时长（秒）" } };
-      properties.maxSecondsByResolution = limitsByResolution(duration, { en: "Maximum duration by resolution (seconds)", zh: "按分辨率设置最长时长（秒）" });
-      properties.defaultSeconds = { ...duration, title: { en: "Default duration (seconds)", zh: "默认时长（秒）" } };
-      properties.allowedSeconds = {
+      maxVideos: { ...count, title: { en: "Maximum reference videos", zh: "参考视频数量上限" } },
+      maxAudios: { ...count, title: { en: "Maximum reference audio files", zh: "参考音频数量上限" } },
+      maxReferences: { ...imageCount, title: { en: "Maximum total references", zh: "参考素材总数上限" } },
+      minSeconds: { ...duration, title: { en: "Minimum duration (seconds)", zh: "最短时长（秒）" } },
+      maxSeconds: { ...duration, title: { en: "Maximum duration (seconds)", zh: "最长时长（秒）" } },
+      maxSecondsByResolution: limitsByResolution(duration, { en: "Maximum duration by resolution (seconds)", zh: "按分辨率设置最长时长（秒）" }),
+      defaultSeconds: { ...duration, title: { en: "Default duration (seconds)", zh: "默认时长（秒）" } },
+      allowedSeconds: {
         type: "array",
         title: { en: "Allowed durations (seconds)", zh: "允许的时长（秒）" },
         items: { ...duration, title: { en: "Duration (seconds)", zh: "时长（秒）" } },
         minItems: 1,
         maxItems: maximum,
         uniqueItems: true,
-      };
-    } else delete properties.durationField;
+      },
+    };
     modelProperties[model] = { type: "object", title: model, properties };
   }
   const example = { [models[0]]: { sizeMode: "pixels" } };
@@ -135,7 +132,7 @@ export function videoChannelConfig(models, { imageOnly = false, capabilities, re
   return {
     type: "object",
     properties: {
-      defaults: { type: "object", title: { en: "Default upstream video settings", zh: "默认上游视频设置" }, properties: outbound },
+      defaults: { type: "object", title: { en: "Default upstream video settings", zh: "默认上游视频设置" }, properties: { ...VIDEO_OUTBOUND_SCHEMA } },
       models: {
         type: "object",
         title: { en: "Upstream video settings", zh: "上游视频设置" },
@@ -161,7 +158,6 @@ export function videoResolutionLimit(limits, key, model, resolution, minimum, ma
 
 export function videoDurationInput(config, model, profile, requested) {
   const settings = config?.models?.[model] ?? {};
-  if (!profile.seconds) return { settings };
   const configuredDefault = settings.defaultSeconds;
   if (configuredDefault !== undefined && !videoSecondsInRange(configuredDefault)) throw new Error("Invalid channel defaultSeconds for " + model);
   return { settings, configuredDefault, seconds: requested ?? configuredDefault ?? profile.defaultSeconds };
@@ -170,12 +166,6 @@ export function videoDurationInput(config, model, profile, requested) {
 export function videoChannelDurationLimits(config, model, profile, resolution, requested) {
   const { settings, configuredDefault, seconds } = videoDurationInput(config, model, profile, requested);
   const modelRange = profile.seconds;
-  if (!modelRange) {
-    for (const key of ["minSeconds", "maxSeconds", "defaultSeconds", "allowedSeconds", "maxSecondsByResolution"]) {
-      if (settings[key] !== undefined) throw new Error("Invalid channel " + key + " for " + model);
-    }
-    return {};
-  }
   const { minSeconds, maxSeconds, maxSecondsByResolution, allowedSeconds: allowed } = settings;
   for (const [key, value] of Object.entries({ minSeconds, maxSeconds })) {
     if (value !== undefined && !videoSecondsInRange(value)) throw new Error("Invalid channel " + key + " for " + model);
@@ -219,9 +209,8 @@ export function videoChannelDurationLimits(config, model, profile, resolution, r
   return { seconds, range: [min, effectiveMax], allowed, channelBounds: minSeconds !== undefined || maxSeconds !== undefined || variantMax !== undefined };
 }
 
-export function videoSubmitDuration(config, model, profile, { requested, resolution }, defaultDurationMessage) {
+export function videoSubmitDuration(config, model, profile, { requested, resolution }) {
   const { seconds, range, allowed, channelBounds } = videoChannelDurationLimits(config, model, profile, resolution, requested);
-  if (!range) return;
   const withinDurationRange = videoSecondsInRange(seconds, range);
   if (allowed && (!withinDurationRange || !allowed.includes(seconds))) {
     const available = allowed.filter((value) => videoSecondsInRange(value, range));
@@ -231,8 +220,8 @@ export function videoSubmitDuration(config, model, profile, { requested, resolut
     throw new Error(subject + " " + message + " seconds. Adjust seconds or duration.");
   }
   if (!withinDurationRange) {
-    if (!channelBounds) throw new Error(defaultDurationMessage(range));
     const [min, max] = range;
+    if (!channelBounds) throw new Error(model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration.");
     const duration = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
     throw new Error("Channel requires " + duration + " for " + model + ". Adjust seconds or duration.");
   }
@@ -245,7 +234,7 @@ export function validateVideoOutboundOption(value, key, model, definition) {
   throw new Error("Invalid channel " + key + " for " + model);
 }
 
-export function videoSubmitOptions(config, model, profile, input, defaultDurationMessage) {
+export function videoSubmitOptions(config, model, profile, input) {
   const { resolution, counts, automaticMultipart } = input;
   const models = config?.models;
   if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
@@ -256,15 +245,13 @@ export function videoSubmitOptions(config, model, profile, input, defaultDuratio
   const fallback = { ...input.outboundDefaults, ...defaults };
   const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
-  const outbound = videoOutboundSchema(counts.video === undefined);
-  if (!profile.seconds) delete outbound.durationField;
-  for (const key of Object.keys(outbound)) {
+  for (const key of Object.keys(VIDEO_OUTBOUND_SCHEMA)) {
     if (options[key] === undefined) options[key] = fallback[key];
   }
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
-    validateVideoOutboundOption(options[key], key, model, outbound[key]);
+    validateVideoOutboundOption(options[key], key, model, VIDEO_OUTBOUND_OPTIONS[key]);
   }
-  const seconds = videoSubmitDuration(config, model, profile, input, defaultDurationMessage);
+  const seconds = videoSubmitDuration(config, model, profile, input);
   const { submitFormat = "auto" } = options;
   const multipart = submitFormat === "multipart" || (submitFormat === "auto" && automaticMultipart);
   validateVideoReferences(options, model, profile, { counts, resolution, multipart });
@@ -280,12 +267,11 @@ export function validateVideoMinimumImages(model, minImages, imageCount) {
 export function validateVideoReferences(options, model, { references, referencesByResolution, requiresImage }, { counts, resolution, multipart }) {
   const variantLimits = referencesByResolution?.[resolution];
   const defaultCounts = variantLimits ?? references;
-  const imageOnly = counts.video === undefined;
   const minimumImages = requiresImage ? 1 : 0;
   const { maxReferences, minImages = minimumImages } = options;
   const validCount = (count, minimum) => Number.isSafeInteger(count) && count >= minimum;
   const validMinimum = validCount(minImages, minimumImages);
-  const validTotalLimit = imageOnly || maxReferences === undefined || validCount(maxReferences, minimumImages);
+  const validTotalLimit = maxReferences === undefined || validCount(maxReferences, minimumImages);
   const variantMaxReferences = videoResolutionLimit(
     options.maxReferencesByResolution,
     "maxReferencesByResolution",
@@ -294,7 +280,7 @@ export function validateVideoReferences(options, model, { references, references
     minimumImages,
     Number.MAX_SAFE_INTEGER
   );
-  const totalLimit = imageOnly ? undefined : (variantMaxReferences ?? maxReferences);
+  const totalLimit = variantMaxReferences ?? maxReferences;
   for (const [type, limitKey, label] of [
     ["image", "maxImages", "image"],
     ["video", "maxVideos", "video"],
@@ -302,23 +288,21 @@ export function validateVideoReferences(options, model, { references, references
   ]) {
     const count = counts[type];
     for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
-      validateVideoOutboundOption(options[key], key, model, count === undefined ? undefined : definition);
+      validateVideoOutboundOption(options[key], key, model, definition);
     }
     const configuredLimit = options[limitKey];
     const minimum = type === "image" ? minimumImages : 0;
-    if (configuredLimit !== undefined && (count === undefined || !validCount(configuredLimit, minimum))) {
+    if (configuredLimit !== undefined && !validCount(configuredLimit, minimum)) {
       throw new Error("Invalid channel " + limitKey + " for " + model);
     }
-    const variantOverride = imageOnly && type === "image" ? variantMaxReferences : undefined;
-    const override = variantOverride ?? configuredLimit;
-    const limit = override ?? defaultCounts?.[type];
+    const limit = configuredLimit ?? defaultCounts?.[type];
     if (type === "image" && validMinimum && validTotalLimit) {
       const formatLimit = !multipart && options.imageFormat === "scalar" ? 1 : Infinity;
       const effectiveMax = Math.min(limit ?? Infinity, totalLimit ?? Infinity, formatLimit);
       if (minImages > effectiveMax) {
         let source = 'JSON imageFormat "scalar"';
         if (effectiveMax === limit) {
-          source = variantOverride !== undefined ? "maxReferencesByResolution" : configuredLimit === undefined ? "the model image limit" : limitKey;
+          source = configuredLimit === undefined ? "the model image limit" : limitKey;
         } else if (effectiveMax === totalLimit) {
           source = variantMaxReferences === undefined ? "maxReferences" : "maxReferencesByResolution";
         }
@@ -326,7 +310,7 @@ export function validateVideoReferences(options, model, { references, references
       }
     }
     if (limit === undefined || count <= limit) continue;
-    if (override !== undefined) {
+    if (configuredLimit !== undefined) {
       throw new Error("The reference " + label + " limit for " + model + " on this channel is " + limit + ".");
     }
     const media = "reference " + label + "s";
@@ -445,17 +429,15 @@ export function requestedVideoAspectRatio(sources) {
   return { requested, field };
 }
 
-export function videoSubmitFrame(options, model, source, frame, { catalog, defaultSizeMode, defaultResolutionCase }) {
-  const { resolution, dimensions, requestedSizes } = frame;
+export function videoSubmitFrame(options, model, source, { resolution, requestedSize }, { catalog, defaultSizeMode }) {
   const { sizeMode, resolutionCase, aspectRatioField, autoAspectRatioMode } = options;
   const mode = sizeMode ?? defaultSizeMode;
-  let casing = resolutionCase;
-  if (sizeMode === undefined && (casing === undefined || casing === "preserve")) casing = defaultResolutionCase;
-  const label = casing === "upper" ? resolution.toUpperCase() : resolution;
+  const label = resolutionCase === "upper" ? resolution.toUpperCase() : resolution;
+  const pixels = requestedSize?.dimensions;
   const sendsPixels = mode === "pixels";
   let size;
   if (mode === "resolution") size = label;
-  if (sendsPixels) size = dimensions ?? catalog.dimensions[resolution];
+  if (sendsPixels) size = pixels ?? catalog.dimensions[resolution];
   const channel = videoChannelAspectRatios(options, model);
   const sources = [source, plainObject(source.metadata)];
   const autoDisabled = `Video aspect ratio "auto" must be enabled in allowedAspectRatios or defaultAspectRatio for ${model}`;
@@ -471,21 +453,7 @@ export function videoSubmitFrame(options, model, source, frame, { catalog, defau
   if (requestsAuto && defaultRatio?.key !== "auto" && !allowed.has("auto")) {
     throw new Error(autoDisabled);
   }
-  let pixels;
-  let requestedLabel = false;
-  for (const { resolution: requestedResolution, dimensions: requestedPixels } of requestedSizes) {
-    if (!requestedResolution) throw new Error("Unsupported video pixel dimensions: " + requestedPixels);
-    if (requestedResolution !== resolution) {
-      const subject = requestedPixels ? "Requested pixel dimensions" : "Requested video resolution labels";
-      throw new Error(subject + " must match the chosen resolution " + resolution);
-    }
-    if (requestedPixels) {
-      if (pixels && pixels !== requestedPixels) throw new Error("Requested pixel dimensions must match each other");
-      pixels = requestedPixels;
-    } else {
-      requestedLabel = true;
-    }
-  }
+  const requestedLabel = requestedSize && !pixels;
   const pixelRatio = pixels ? videoPixelAspectRatio(pixels) : undefined;
   const preferred = requestsAuto && pixelRatio ? pixelRatio : requested;
   const selected = preferred ?? pixelRatio ?? defaultRatio ?? (sendsPixels ? videoPixelAspectRatio(size) : undefined);
