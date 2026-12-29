@@ -269,8 +269,8 @@ function videoDurationInput(config, model, profile, requested) {
   return { settings, configuredDefault, seconds: requested ?? configuredDefault ?? profile.defaultSeconds };
 }
 
-function videoChannelDurationLimits(config, model, profile, resolution, requested) {
-  const { settings, configuredDefault, seconds } = videoDurationInput(config, model, profile, requested);
+function videoChannelDurationLimits(config, model, profile, resolution) {
+  const { settings, configuredDefault, seconds: secondsWhenOmitted } = videoDurationInput(config, model, profile);
   const modelRange = profile.seconds;
   const { minSeconds, maxSeconds, maxSecondsByResolution, allowedSeconds: allowed } = settings;
   for (const [key, value] of Object.entries({ minSeconds, maxSeconds })) {
@@ -312,26 +312,33 @@ function videoChannelDurationLimits(config, model, profile, resolution, requeste
     const limits = allowed ? "allowedSeconds and duration limits" : "duration limits";
     throw new Error("Channel " + limits + " for " + model + " at " + resolution + " do not allow any supported duration. Adjust seconds or duration.");
   }
-  return { seconds, range: [min, effectiveMax], allowed, channelBounds: minSeconds !== undefined || maxSeconds !== undefined || variantMax !== undefined };
+  const range = [min, effectiveMax];
+  const available = allowed?.filter((seconds) => videoSecondsInRange(seconds, range));
+  const accepts = (seconds) => (available ? available.includes(seconds) : videoSecondsInRange(seconds, range));
+  return {
+    range,
+    available,
+    accepts,
+    secondsWhenOmitted,
+    defaultSeconds: accepts(secondsWhenOmitted) ? secondsWhenOmitted : undefined,
+    channelBounds: minSeconds !== undefined || maxSeconds !== undefined || variantMax !== undefined,
+  };
 }
 
 function videoSubmitDuration(config, model, profile, { requested, resolution }) {
-  const { seconds, range, allowed, channelBounds } = videoChannelDurationLimits(config, model, profile, resolution, requested);
-  const withinDurationRange = videoSecondsInRange(seconds, range);
-  if (allowed && (!withinDurationRange || !allowed.includes(seconds))) {
-    const available = allowed.filter((value) => videoSecondsInRange(value, range));
+  const { range, available, accepts, secondsWhenOmitted, channelBounds } = videoChannelDurationLimits(config, model, profile, resolution);
+  const seconds = requested ?? secondsWhenOmitted;
+  if (accepts(seconds)) return seconds;
+  if (available) {
     const subject = "Channel allowedSeconds for " + model;
     if (!available.length) throw new Error(subject + " does not allow any supported duration at " + resolution + ". Adjust seconds or duration.");
     const message = available.length <= 10 ? "requires one of " + available.join(", ") : "does not include " + seconds;
     throw new Error(subject + " " + message + " seconds. Adjust seconds or duration.");
   }
-  if (!withinDurationRange) {
-    const [min, max] = range;
-    if (!channelBounds) throw new Error(model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration.");
-    const duration = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
-    throw new Error("Channel requires " + duration + " for " + model + ". Adjust seconds or duration.");
-  }
-  return seconds;
+  const [min, max] = range;
+  if (!channelBounds) throw new Error(model + " supports " + min + "–" + max + " seconds. Adjust seconds or duration.");
+  const duration = min === max ? min + (min === 1 ? " second" : " seconds") : min + "–" + max + " seconds";
+  throw new Error("Channel requires " + duration + " for " + model + ". Adjust seconds or duration.");
 }
 
 function validateVideoOutboundOption(value, key, model, definition) {
@@ -340,15 +347,14 @@ function validateVideoOutboundOption(value, key, model, definition) {
   throw new Error("Invalid channel " + key + " for " + model);
 }
 
-function videoSubmitOptions(config, model, profile, input) {
-  const { resolution, counts, automaticMultipart } = input;
+function videoOutboundOptions(config, model, { outboundDefaults, automaticMultipart }) {
   const models = config?.models;
   if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
   const settings = models?.[model];
   if (settings !== undefined && !plainObject(settings)) throw new Error("Invalid channel configuration for " + model);
   const defaults = config?.defaults;
   if (defaults !== undefined && !plainObject(defaults)) throw new Error("Invalid channel defaults configuration");
-  const fallback = { ...input.outboundDefaults, ...defaults };
+  const fallback = { ...outboundDefaults, ...defaults };
   const options = { ...settings };
   // A saved config that no longer passes the schema can still reach the driver.
   for (const key of Object.keys(VIDEO_OUTBOUND_SCHEMA)) {
@@ -357,10 +363,15 @@ function videoSubmitOptions(config, model, profile, input) {
   for (const key of Object.keys(VIDEO_OUTBOUND_OPTIONS)) {
     validateVideoOutboundOption(options[key], key, model, VIDEO_OUTBOUND_OPTIONS[key]);
   }
-  const seconds = videoSubmitDuration(config, model, profile, input);
   const { submitFormat = "auto" } = options;
   const multipart = submitFormat === "multipart" || (submitFormat === "auto" && automaticMultipart);
-  const references = validateVideoReferences(options, model, profile, { counts, resolution, multipart });
+  return { options, multipart };
+}
+
+function videoSubmitOptions(config, model, profile, input) {
+  const { options, multipart } = videoOutboundOptions(config, model, input);
+  const seconds = videoSubmitDuration(config, model, profile, input);
+  const references = validateVideoReferences(options, model, profile, { counts: input.counts, resolution: input.resolution, multipart });
   return { options, seconds, multipart, references };
 }
 
@@ -1146,15 +1157,10 @@ export function describePublicInputs({ protocol, model, config, availableVariant
   for (const resolution of availableVariants) {
     if (!RESOLUTIONS.includes(resolution)) continue;
     try {
-      const { seconds: selectedDefault, range, allowed } = videoChannelDurationLimits(config, model, profile, resolution);
-      const values = allowed?.filter((seconds) => videoSecondsInRange(seconds, range)).sort((a, b) => a - b);
-      if (values && !values.length) continue;
-      const defaultSeconds = videoSecondsInRange(selectedDefault, range) && (!values || values.includes(selectedDefault)) ? selectedDefault : undefined;
-      const { options, references } = videoSubmitOptions(config, model, profile, {
-        resolution,
-        requested: defaultSeconds ?? values?.[0] ?? range[0],
-        outboundDefaults: profile.outbound?.vendor,
-      });
+      const { options, multipart } = videoOutboundOptions(config, model, { outboundDefaults: profile.outbound?.vendor });
+      const { defaultSeconds, range, available } = videoChannelDurationLimits(config, model, profile, resolution);
+      if (available && !available.length) continue;
+      const references = validateVideoReferences(options, model, profile, { resolution, multipart });
       const aspectRatio = publicVideoAspectRatio(options, model, resolution);
       if ((aspectRatio.required && !aspectRatio.options.length) || references.minImages > MAX_PUBLIC_VIDEO_OPTIONS) continue;
       tiers.push({
@@ -1171,7 +1177,7 @@ export function describePublicInputs({ protocol, model, config, availableVariant
           }).filter(([, count]) => count !== undefined)
         ),
         duration: {
-          ...(values ? { allowed_seconds: values } : { min_seconds: range[0], max_seconds: range[1] }),
+          ...(available ? { allowed_seconds: [...available].sort((a, b) => a - b) } : { min_seconds: range[0], max_seconds: range[1] }),
           ...(defaultSeconds === undefined ? {} : { default_seconds: defaultSeconds }),
           required: defaultSeconds === undefined,
         },
