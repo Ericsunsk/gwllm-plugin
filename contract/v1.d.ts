@@ -108,7 +108,9 @@ export declare const protocols: {
 /** Public capability discovery for locally configured Videos channels. availableVariants are mapped public resolution labels. */
 export interface PublicInputsContext {readonly protocol: "openai_video"; readonly model: string; readonly config: Readonly<Record<string, JSONValue>>; readonly availableVariants: readonly string[]}
 export type PublicVideoDuration = ({min_seconds: number; max_seconds: number} | {allowed_seconds: readonly number[]}) & ({required: true} | {required: false; default_seconds: number});
-export interface PublicVideoTier {resolution: string; duration: PublicVideoDuration; prompt_only: boolean; preferred?: boolean}
+export interface PublicVideoAspectRatio {options: readonly string[]; required: boolean}
+export interface PublicVideoReferences {min_images: number; max_images?: number; max_videos?: number; max_audios?: number; max_total?: number}
+export interface PublicVideoTier {resolution: string; duration: PublicVideoDuration; aspect_ratio: PublicVideoAspectRatio; references: PublicVideoReferences; preferred?: boolean}
 /** Optional. Return the effective local submission constraints without making requests. */
 export declare function describePublicInputs(ctx: PublicInputsContext): readonly PublicVideoTier[] | undefined;
 export declare function buildSubmitRequest(ctx: DriverContext): RequestDescriptor;

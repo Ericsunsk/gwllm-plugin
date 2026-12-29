@@ -360,8 +360,8 @@ function videoSubmitOptions(config, model, profile, input) {
   const seconds = videoSubmitDuration(config, model, profile, input);
   const { submitFormat = "auto" } = options;
   const multipart = submitFormat === "multipart" || (submitFormat === "auto" && automaticMultipart);
-  validateVideoReferences(options, model, profile, { counts, resolution, multipart });
-  return { options, seconds, multipart };
+  const references = validateVideoReferences(options, model, profile, { counts, resolution, multipart });
+  return { options, seconds, multipart, references };
 }
 
 function validateVideoMinimumImages(model, minImages, imageCount) {
@@ -375,6 +375,7 @@ function validateVideoReferences(options, model, { references, referencesByResol
   const defaultCounts = variantLimits ?? references;
   const minimumImages = requiresImage ? 1 : 0;
   const { maxReferences, minImages = minimumImages } = options;
+  const referenceCounts = counts ?? { image: minImages, video: 0, audio: 0 };
   const validCount = (count, minimum) => Number.isSafeInteger(count) && count >= minimum;
   const validMinimum = validCount(minImages, minimumImages);
   const validTotalLimit = maxReferences === undefined || validCount(maxReferences, minimumImages);
@@ -387,12 +388,13 @@ function validateVideoReferences(options, model, { references, referencesByResol
     Number.MAX_SAFE_INTEGER
   );
   const totalLimit = variantMaxReferences ?? maxReferences;
+  const limits = {};
   for (const [type, limitKey, label] of [
     ["image", "maxImages", "image"],
     ["video", "maxVideos", "video"],
     ["audio", "maxAudios", "audio file"],
   ]) {
-    const count = counts[type];
+    const count = referenceCounts[type];
     for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
       validateVideoOutboundOption(options[key], key, model, definition);
     }
@@ -402,9 +404,10 @@ function validateVideoReferences(options, model, { references, referencesByResol
       throw new Error("Invalid channel " + limitKey + " for " + model);
     }
     const limit = configuredLimit ?? defaultCounts?.[type];
+    const scalar = !multipart && options[type + "Format"] === "scalar";
+    limits[type] = scalar ? Math.min(limit ?? Infinity, 1) : limit;
     if (type === "image" && validMinimum && validTotalLimit) {
-      const formatLimit = !multipart && options.imageFormat === "scalar" ? 1 : Infinity;
-      const effectiveMax = Math.min(limit ?? Infinity, totalLimit ?? Infinity, formatLimit);
+      const effectiveMax = Math.min(limits.image ?? Infinity, totalLimit ?? Infinity);
       if (minImages > effectiveMax) {
         let source = 'JSON imageFormat "scalar"';
         if (effectiveMax === limit) {
@@ -425,11 +428,12 @@ function validateVideoReferences(options, model, { references, referencesByResol
     throw new Error(model + " supports at most " + limit + " " + media + variant + ".");
   }
   if (!validMinimum) throw new Error("Invalid channel minImages for " + model);
-  validateVideoMinimumImages(model, minImages, counts.image);
+  validateVideoMinimumImages(model, minImages, referenceCounts.image);
   if (!validTotalLimit) throw new Error("Invalid channel maxReferences for " + model);
-  if (totalLimit !== undefined && counts.image + counts.video + counts.audio > totalLimit) {
+  if (totalLimit !== undefined && referenceCounts.image + referenceCounts.video + referenceCounts.audio > totalLimit) {
     throw new Error("The total reference limit for " + model + " on this channel is " + totalLimit + ".");
   }
+  return { minImages, limits, totalLimit };
 }
 
 function videoSubmitReferences(value, options, field, type) {
@@ -1092,16 +1096,8 @@ function videoReferenceField(options, field) {
   return options[referenceType(field) + "Field"] ?? field;
 }
 
-function videoSubmission(config, model, resolution, { requestBody, requestedSize, counts, automaticMultipart, upstreamKind }) {
-  const profile = submitCapabilities(model);
-  const { options, seconds, multipart } = videoSubmitOptions(config, model, profile, {
-    requested: requestBody.seconds,
-    resolution,
-    counts,
-    automaticMultipart,
-    outboundDefaults: profile.outbound?.[upstreamKind ?? "vendor"],
-  });
-  const { size, aspectRatioConfigured, ratioFields } = videoSubmitFrame(
+function submitVideoFrame(options, model, requestBody, resolution, requestedSize) {
+  const frame = videoSubmitFrame(
     options,
     model,
     requestBody,
@@ -1110,16 +1106,42 @@ function videoSubmission(config, model, resolution, { requestBody, requestedSize
   );
   const { audioField } = options;
   const audioName = audioField === undefined ? undefined : referenceFieldName(audioField).toLowerCase();
-  if (RESERVED_AUDIO_FIELDS.has(audioName) || (aspectRatioConfigured && VIDEO_ASPECT_RATIO_FIELDS.includes(audioName))) {
+  if (RESERVED_AUDIO_FIELDS.has(audioName) || (frame.aspectRatioConfigured && VIDEO_ASPECT_RATIO_FIELDS.includes(audioName))) {
     throw new Error("Invalid channel audioField for " + model + ": " + audioField + " is reserved");
   }
-  return { options, seconds, multipart, size, aspectRatioConfigured, ratioFields };
+  return frame;
+}
+
+const MAX_PUBLIC_VIDEO_OPTIONS = 128;
+const COMMON_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
+
+function publicVideoAspectRatio(options, model, resolution) {
+  const channel = videoChannelAspectRatios(options, model);
+  const requestedSize = videoSize(resolution, "resolution");
+  function accepts(value) {
+    try {
+      submitVideoFrame(options, model, value === undefined ? {} : { aspect_ratio: value }, resolution, requestedSize);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  const required = !accepts(undefined);
+  if (!channel) return { options: [], required };
+  const choices = channel.allowed.size
+    ? [...channel.allowed.values()].map((ratio) => ratio.key)
+    : [channel.defaultRatio?.key, videoPixelAspectRatio(VIDEO_RESOLUTION_CATALOG.dimensions[resolution]).key, ...COMMON_ASPECT_RATIOS];
+  const verified = [];
+  for (const choice of new Set(choices)) {
+    if (choice && accepts(choice)) verified.push(choice);
+    if (verified.length === MAX_PUBLIC_VIDEO_OPTIONS) break;
+  }
+  return { options: verified, required };
 }
 
 export function describePublicInputs({ protocol, model, config, availableVariants }) {
   if (protocol !== "openai_video" || canonicalModel(model) !== model) return;
   const profile = submitCapabilities(model);
-  const imageCount = config?.models?.[model]?.minImages ?? (profile.requiresImage ? 1 : 0);
   const tiers = [];
   for (const resolution of availableVariants) {
     if (!RESOLUTIONS.includes(resolution)) continue;
@@ -1128,16 +1150,26 @@ export function describePublicInputs({ protocol, model, config, availableVariant
       const values = allowed?.filter((seconds) => videoSecondsInRange(seconds, range)).sort((a, b) => a - b);
       if (values && !values.length) continue;
       const defaultSeconds = videoSecondsInRange(selectedDefault, range) && (!values || values.includes(selectedDefault)) ? selectedDefault : undefined;
-      const requestBody = { seconds: defaultSeconds ?? values?.[0] ?? range[0] };
-      videoSubmission(config, model, resolution, {
-        requestBody,
-        requestedSize: videoSize(resolution, "resolution"),
-        counts: { image: imageCount, video: 0, audio: 0 },
+      const { options, references } = videoSubmitOptions(config, model, profile, {
+        resolution,
+        requested: defaultSeconds ?? values?.[0] ?? range[0],
+        outboundDefaults: profile.outbound?.vendor,
       });
+      const aspectRatio = publicVideoAspectRatio(options, model, resolution);
+      if ((aspectRatio.required && !aspectRatio.options.length) || references.minImages > MAX_PUBLIC_VIDEO_OPTIONS) continue;
       tiers.push({
         resolution,
         preferred: resolution === VIDEO_MODELS[model].defaultResolution,
-        prompt_only: imageCount === 0,
+        aspect_ratio: aspectRatio,
+        references: Object.fromEntries(
+          Object.entries({
+            min_images: references.minImages,
+            max_images: references.limits.image,
+            max_videos: references.limits.video,
+            max_audios: references.limits.audio,
+            max_total: references.totalLimit,
+          }).filter(([, count]) => count !== undefined)
+        ),
         duration: {
           ...(values ? { allowed_seconds: values } : { min_seconds: range[0], max_seconds: range[1] }),
           ...(defaultSeconds === undefined ? {} : { default_seconds: defaultSeconds }),
@@ -1160,13 +1192,16 @@ export function buildSubmitRequest(ctx) {
   const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
   // A legacy form with one input_reference URL has always submitted JSON.
   const automaticMultipart = files.length > 0 || (clientMultipart && fields.some(([field, urls]) => field !== "input_reference" || Array.isArray(urls)));
-  const { options, seconds, multipart, size, aspectRatioConfigured, ratioFields } = videoSubmission(ctx.config, model, modelVariant, {
-    requestBody,
-    requestedSize,
+  const { config, upstream } = ctx;
+  const profile = submitCapabilities(model);
+  const { options, seconds, multipart } = videoSubmitOptions(config, model, profile, {
+    requested: requestBody.seconds,
+    resolution: modelVariant,
     counts: references.counts,
     automaticMultipart,
-    upstreamKind: ctx.upstream?.kind,
+    outboundDefaults: profile.outbound?.[upstream?.kind ?? "vendor"],
   });
+  const { size, aspectRatioConfigured, ratioFields } = submitVideoFrame(options, model, requestBody, modelVariant, requestedSize);
 
   const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
   if (size !== undefined) body[options.sizeField ?? "size"] = size;

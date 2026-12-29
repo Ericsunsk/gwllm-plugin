@@ -254,8 +254,8 @@ export function videoSubmitOptions(config, model, profile, input) {
   const seconds = videoSubmitDuration(config, model, profile, input);
   const { submitFormat = "auto" } = options;
   const multipart = submitFormat === "multipart" || (submitFormat === "auto" && automaticMultipart);
-  validateVideoReferences(options, model, profile, { counts, resolution, multipart });
-  return { options, seconds, multipart };
+  const references = validateVideoReferences(options, model, profile, { counts, resolution, multipart });
+  return { options, seconds, multipart, references };
 }
 
 export function validateVideoMinimumImages(model, minImages, imageCount) {
@@ -269,6 +269,7 @@ export function validateVideoReferences(options, model, { references, references
   const defaultCounts = variantLimits ?? references;
   const minimumImages = requiresImage ? 1 : 0;
   const { maxReferences, minImages = minimumImages } = options;
+  const referenceCounts = counts ?? { image: minImages, video: 0, audio: 0 };
   const validCount = (count, minimum) => Number.isSafeInteger(count) && count >= minimum;
   const validMinimum = validCount(minImages, minimumImages);
   const validTotalLimit = maxReferences === undefined || validCount(maxReferences, minimumImages);
@@ -281,12 +282,13 @@ export function validateVideoReferences(options, model, { references, references
     Number.MAX_SAFE_INTEGER
   );
   const totalLimit = variantMaxReferences ?? maxReferences;
+  const limits = {};
   for (const [type, limitKey, label] of [
     ["image", "maxImages", "image"],
     ["video", "maxVideos", "video"],
     ["audio", "maxAudios", "audio file"],
   ]) {
-    const count = counts[type];
+    const count = referenceCounts[type];
     for (const [key, definition] of Object.entries(VIDEO_REFERENCE_OPTIONS[type])) {
       validateVideoOutboundOption(options[key], key, model, definition);
     }
@@ -296,9 +298,10 @@ export function validateVideoReferences(options, model, { references, references
       throw new Error("Invalid channel " + limitKey + " for " + model);
     }
     const limit = configuredLimit ?? defaultCounts?.[type];
+    const scalar = !multipart && options[type + "Format"] === "scalar";
+    limits[type] = scalar ? Math.min(limit ?? Infinity, 1) : limit;
     if (type === "image" && validMinimum && validTotalLimit) {
-      const formatLimit = !multipart && options.imageFormat === "scalar" ? 1 : Infinity;
-      const effectiveMax = Math.min(limit ?? Infinity, totalLimit ?? Infinity, formatLimit);
+      const effectiveMax = Math.min(limits.image ?? Infinity, totalLimit ?? Infinity);
       if (minImages > effectiveMax) {
         let source = 'JSON imageFormat "scalar"';
         if (effectiveMax === limit) {
@@ -319,11 +322,12 @@ export function validateVideoReferences(options, model, { references, references
     throw new Error(model + " supports at most " + limit + " " + media + variant + ".");
   }
   if (!validMinimum) throw new Error("Invalid channel minImages for " + model);
-  validateVideoMinimumImages(model, minImages, counts.image);
+  validateVideoMinimumImages(model, minImages, referenceCounts.image);
   if (!validTotalLimit) throw new Error("Invalid channel maxReferences for " + model);
-  if (totalLimit !== undefined && counts.image + counts.video + counts.audio > totalLimit) {
+  if (totalLimit !== undefined && referenceCounts.image + referenceCounts.video + referenceCounts.audio > totalLimit) {
     throw new Error("The total reference limit for " + model + " on this channel is " + totalLimit + ".");
   }
+  return { minImages, limits, totalLimit };
 }
 
 export function videoSubmitReferences(value, options, field, type) {

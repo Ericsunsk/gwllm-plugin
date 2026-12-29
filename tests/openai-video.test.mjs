@@ -391,18 +391,78 @@ test("OpenAI Video uses the requested seconds for every resolution", () => {
   assert.throws(() => surfaces.video({ prompt: "p" }, "unknown"), /Unsupported.*model/);
 });
 
+test("public Videos inputs reflect channel limits and valid ratios for each mapped resolution", () => {
+  const model = "minimax-h3";
+  const config = {
+    defaults: { aspectRatioField: "aspect_ratio" },
+    models: {
+      [model]: {
+        allowedAspectRatios: ["1:1", "4:1", "auto"],
+        minImages: 2,
+        maxAudios: 0,
+        maxReferencesByResolution: { "768p": 4, "1080p": 2 },
+      },
+    },
+  };
+  const report = (settings) => plugin.describePublicInputs({ protocol: "openai_video", model, config: settings, availableVariants: ["768p", "1080p"] });
+  const submit = (resolution, aspect_ratio, references, settings = config) => {
+    const { requestBody } = surfaces.video({ prompt: "p", resolution, aspect_ratio, ...references }, model);
+    return plugin.buildSubmitRequest({ ...base, model, requestBody, config: settings });
+  };
+  const tiers = report(config);
+  assert.deepEqual(
+    tiers.map(({ resolution, aspect_ratio, references }) => ({ resolution, aspect_ratio, references })),
+    [
+      {
+        resolution: "768p",
+        aspect_ratio: { options: ["1:1", "4:1", "auto"], required: true },
+        references: { min_images: 2, max_images: 9, max_videos: 3, max_audios: 0, max_total: 4 },
+      },
+      { resolution: "1080p", aspect_ratio: { options: ["1:1", "auto"], required: true }, references: { min_images: 2, max_audios: 0, max_total: 2 } },
+    ]
+  );
+  const images = [image, secondImage];
+  for (const { resolution, aspect_ratio } of tiers) {
+    for (const ratio of aspect_ratio.options) submit(resolution, ratio, { images });
+    assert.throws(() => submit(resolution, "1:1", { images: [image] }), /at least 2/);
+    assert.throws(() => submit(resolution, "1:1", { images, audios: mediaURLs("audio", 1) }), /reference audio file limit/);
+  }
+  submit("768p", "4:1", { images, videos: mediaURLs("video", 2) });
+  assert.throws(() => submit("768p", "4:1", { images, videos: mediaURLs("video", 3) }), /total reference limit/);
+  assert.throws(() => submit("1080p", "4:1", { images }), /cannot be represented/);
+  assert.throws(() => submit("1080p", "1:1", { images, videos: mediaURLs("video", 1) }), /total reference limit/);
+  const pixels = { ...config, defaults: { ...config.defaults, sizeMode: "pixels" } };
+  assert.deepEqual(
+    report(pixels).map((tier) => tier.aspect_ratio.options),
+    [["1:1", "4:1"], ["1:1"]]
+  );
+  assert.throws(() => submit("768p", "auto", { images }, pixels), /cannot be represented/);
+  const automaticOnly = { ...pixels, models: { [model]: { ...config.models[model], allowedAspectRatios: ["auto"] } } };
+  assert.deepEqual(report(automaticOnly), []);
+  const scalar = { ...config, defaults: { ...config.defaults, videoFormat: "scalar" } };
+  assert.equal(report(scalar)[0].references.max_videos, 1);
+  assert.throws(() => submit("768p", "4:1", { images, videos: mediaURLs("video", 2) }, scalar), /must contain a single reference/);
+  const multipart = { ...scalar, defaults: { ...scalar.defaults, submitFormat: "multipart" } };
+  assert.equal(report(multipart)[0].references.max_videos, 3);
+  assert.equal(submit("768p", "4:1", { images, videos: mediaURLs("video", 2) }, multipart).bodyType, "multipart");
+});
+
 test("public duration rules and samples describe the effective mapped Videos requests", () => {
   const model = "kling-4.0";
   const report = (config, availableVariants = ["1080p"]) => plugin.describePublicInputs({ protocol: "openai_video", model, config, availableVariants });
   const range = (min, max, defaultSeconds) => ({ min_seconds: min, max_seconds: max, default_seconds: defaultSeconds, required: defaultSeconds === undefined });
-  assert.deepEqual(report({}), [{ resolution: "1080p", preferred: true, prompt_only: true, duration: range(3, 30, 5) }]);
+  const timing = (tiers) => tiers.map(({ resolution, preferred, duration }) => ({ resolution, preferred, duration }));
+  const original = report({});
+  assert.deepEqual(timing(original), [{ resolution: "1080p", preferred: true, duration: range(3, 30, 5) }]);
+  assert.deepEqual(original[0].aspect_ratio, { options: [], required: false });
+  assert.deepEqual(original[0].references, { min_images: 0, max_images: 10, max_videos: 5, max_audios: 0 });
   const config = {
     defaults: { durationField: "duration" },
     models: { [model]: { minSeconds: 6, maxSeconds: 18, maxSecondsByResolution: { "720p": 8 }, defaultSeconds: 12, allowedSeconds: [7, 9, 12, 18] } },
   };
-  assert.deepEqual(report(config, ["720p", "1080p"]), [
-    { resolution: "720p", preferred: false, prompt_only: true, duration: { allowed_seconds: [7], required: true } },
-    { resolution: "1080p", preferred: true, prompt_only: true, duration: { allowed_seconds: [7, 9, 12, 18], default_seconds: 12, required: false } },
+  assert.deepEqual(timing(report(config, ["720p", "1080p"])), [
+    { resolution: "720p", preferred: false, duration: { allowed_seconds: [7], required: true } },
+    { resolution: "1080p", preferred: true, duration: { allowed_seconds: [7, 9, 12, 18], default_seconds: 12, required: false } },
   ]);
   const submit = (resolution, seconds, settings = config) => {
     const { requestBody } = surfaces.video({ prompt: "p", resolution, ...(seconds === undefined ? {} : { seconds }) }, model);

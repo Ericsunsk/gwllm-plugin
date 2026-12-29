@@ -33,10 +33,10 @@
   "allOf": [{"if": {"required": ["requiredCapabilities"], "properties": {"requiredCapabilities": {"contains": {"const": "submit-sse-delta@1"}}}}, "then": {"required": ["submitResponseTypes"], "properties": {"submitResponseTypes": {"contains": {"const": "sse"}}}}}],
   "$defs": {
     "publicVideoTier": {
-      "description": "A tier returned by the optional describePublicInputs hook for openai_video. The host also checks the label against the channel's available public variants, the consistency of bounds, and whether the default is accepted. Only duration, resolution and prompt_only reach the public catalog.",
+      "description": "A tier returned by the optional describePublicInputs hook for openai_video. The host also checks the label against the channel's mapped public variants, the consistency of bounds, and whether the default is accepted. The host uses preferred to order public tiers.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["resolution", "duration", "prompt_only"],
+      "required": ["resolution", "duration", "aspect_ratio", "references"],
       "properties": {
         "resolution": {"type": "string", "pattern": "^(?:[1-9][0-9]{2,3}p|[1-9][0-9]?k)$"},
         "duration": {
@@ -55,7 +55,29 @@
           "then": {"not": {"required": ["default_seconds"]}},
           "else": {"required": ["default_seconds"]}
         },
-        "prompt_only": {"type": "boolean"},
+        "aspect_ratio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["options", "required"],
+          "properties": {
+            "options": {"type": "array", "maxItems": 128, "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:auto|[1-9][0-9]{0,15}:[1-9][0-9]{0,15})$"}},
+            "required": {"type": "boolean"}
+          },
+          "if": {"properties": {"required": {"const": true}}},
+          "then": {"properties": {"options": {"minItems": 1}}}
+        },
+        "references": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min_images"],
+          "properties": {
+            "min_images": {"type": "integer", "minimum": 0, "maximum": 128},
+            "max_images": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "max_videos": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "max_audios": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "max_total": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+          }
+        },
         "preferred": {"type": "boolean"}
       }
     },
