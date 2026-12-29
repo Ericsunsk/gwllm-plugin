@@ -947,7 +947,7 @@ export const meta = {
   key: "openai-video",
   name: "OpenAI Video",
   icon: "OpenAI",
-  version: "1.0.21",
+  version: "1.0.22",
   author: { name: "QuantumNous" },
   description: { en: "Custom video models via the OpenAI Videos API", zh: "通过 OpenAI Videos 接口调用自定义视频模型" },
   models: PREVIEW_MODELS,
@@ -1092,30 +1092,20 @@ function videoReferenceField(options, field) {
   return options[referenceType(field) + "Field"] ?? field;
 }
 
-export function buildSubmitRequest(ctx) {
-  const { intent, references, requestedSize, upstreamModel } = normalizeRequest(ctx);
-  const { model, modelVariant } = intent;
-  const { prompt, metadata, seconds: requested } = intent.requestBody;
-  const files = ctx.files ?? [];
-  const fields = Object.entries(references.fields);
-  const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
-  // A legacy form with one input_reference URL has always submitted JSON.
-  const automaticMultipart = files.length > 0 || (clientMultipart && fields.some(([field, urls]) => field !== "input_reference" || Array.isArray(urls)));
+function videoSubmission(config, model, resolution, { requestBody, requestedSize, counts, automaticMultipart, upstreamKind }) {
   const profile = submitCapabilities(model);
-  const outboundDefaults = profile.outbound?.[ctx.upstream?.kind ?? "vendor"];
-  const { options, seconds, multipart } = videoSubmitOptions(ctx.config, model, profile, {
-    requested,
-    resolution: modelVariant,
-    counts: references.counts,
+  const { options, seconds, multipart } = videoSubmitOptions(config, model, profile, {
+    requested: requestBody.seconds,
+    resolution,
+    counts,
     automaticMultipart,
-    outboundDefaults,
+    outboundDefaults: profile.outbound?.[upstreamKind ?? "vendor"],
   });
-
   const { size, aspectRatioConfigured, ratioFields } = videoSubmitFrame(
     options,
     model,
-    intent.requestBody,
-    { resolution: modelVariant, requestedSize },
+    requestBody,
+    { resolution, requestedSize },
     { catalog: VIDEO_RESOLUTION_CATALOG, defaultSizeMode: VIDEO_MODELS[model].omitUpstreamSize ? "omit" : "pixels" }
   );
   const { audioField } = options;
@@ -1123,6 +1113,60 @@ export function buildSubmitRequest(ctx) {
   if (RESERVED_AUDIO_FIELDS.has(audioName) || (aspectRatioConfigured && VIDEO_ASPECT_RATIO_FIELDS.includes(audioName))) {
     throw new Error("Invalid channel audioField for " + model + ": " + audioField + " is reserved");
   }
+  return { options, seconds, multipart, size, aspectRatioConfigured, ratioFields };
+}
+
+export function describePublicInputs({ protocol, model, config, availableVariants }) {
+  if (protocol !== "openai_video" || canonicalModel(model) !== model) return;
+  const profile = submitCapabilities(model);
+  const imageCount = config?.models?.[model]?.minImages ?? (profile.requiresImage ? 1 : 0);
+  const tiers = [];
+  for (const resolution of availableVariants) {
+    if (!RESOLUTIONS.includes(resolution)) continue;
+    try {
+      const { seconds: selectedDefault, range, allowed } = videoChannelDurationLimits(config, model, profile, resolution);
+      const values = allowed?.filter((seconds) => videoSecondsInRange(seconds, range)).sort((a, b) => a - b);
+      if (values && !values.length) continue;
+      const defaultSeconds = videoSecondsInRange(selectedDefault, range) && (!values || values.includes(selectedDefault)) ? selectedDefault : undefined;
+      const requestBody = { seconds: defaultSeconds ?? values?.[0] ?? range[0] };
+      videoSubmission(config, model, resolution, {
+        requestBody,
+        requestedSize: videoSize(resolution, "resolution"),
+        counts: { image: imageCount, video: 0, audio: 0 },
+      });
+      tiers.push({
+        resolution,
+        preferred: resolution === VIDEO_MODELS[model].defaultResolution,
+        prompt_only: imageCount === 0,
+        duration: {
+          ...(values ? { allowed_seconds: values } : { min_seconds: range[0], max_seconds: range[1] }),
+          ...(defaultSeconds === undefined ? {} : { default_seconds: defaultSeconds }),
+          required: defaultSeconds === undefined,
+        },
+      });
+    } catch (e) {
+      // This tier cannot satisfy the same checks as a local submission.
+    }
+  }
+  return tiers;
+}
+
+export function buildSubmitRequest(ctx) {
+  const { intent, references, requestedSize, upstreamModel } = normalizeRequest(ctx);
+  const { model, modelVariant, requestBody } = intent;
+  const { prompt, metadata } = requestBody;
+  const files = ctx.files ?? [];
+  const fields = Object.entries(references.fields);
+  const clientMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(text(ctx.requestHeaders?.["Content-Type"]));
+  // A legacy form with one input_reference URL has always submitted JSON.
+  const automaticMultipart = files.length > 0 || (clientMultipart && fields.some(([field, urls]) => field !== "input_reference" || Array.isArray(urls)));
+  const { options, seconds, multipart, size, aspectRatioConfigured, ratioFields } = videoSubmission(ctx.config, model, modelVariant, {
+    requestBody,
+    requestedSize,
+    counts: references.counts,
+    automaticMultipart,
+    upstreamKind: ctx.upstream?.kind,
+  });
 
   const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
   if (size !== undefined) body[options.sizeField ?? "size"] = size;

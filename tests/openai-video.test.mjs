@@ -9,7 +9,7 @@ const multipartHeaders = { "Content-Type": "multipart/form-data; boundary=fixtur
 const { test, plugin, surfaces } = await videoTestSuite("openai-video", base.model);
 
 test("OpenAI Video manifest uses the host video protocols without native routes or legacy channels", () => {
-  assert.equal(plugin.meta.version, "1.0.21");
+  assert.equal(plugin.meta.version, "1.0.22");
   assert.equal(plugin.meta.author.name, "QuantumNous");
   assert.equal(plugin.meta.icon, "OpenAI");
   assert.equal(plugin.meta.routes, undefined);
@@ -389,6 +389,45 @@ test("OpenAI Video uses the requested seconds for every resolution", () => {
     }
   }
   assert.throws(() => surfaces.video({ prompt: "p" }, "unknown"), /Unsupported.*model/);
+});
+
+test("public duration rules and samples describe the effective mapped Videos requests", () => {
+  const model = "kling-4.0";
+  const report = (config, availableVariants = ["1080p"]) => plugin.describePublicInputs({ protocol: "openai_video", model, config, availableVariants });
+  const range = (min, max, defaultSeconds) => ({ min_seconds: min, max_seconds: max, default_seconds: defaultSeconds, required: defaultSeconds === undefined });
+  assert.deepEqual(report({}), [{ resolution: "1080p", preferred: true, prompt_only: true, duration: range(3, 30, 5) }]);
+  const config = {
+    defaults: { durationField: "duration" },
+    models: { [model]: { minSeconds: 6, maxSeconds: 18, maxSecondsByResolution: { "720p": 8 }, defaultSeconds: 12, allowedSeconds: [7, 9, 12, 18] } },
+  };
+  assert.deepEqual(report(config, ["720p", "1080p"]), [
+    { resolution: "720p", preferred: false, prompt_only: true, duration: { allowed_seconds: [7], required: true } },
+    { resolution: "1080p", preferred: true, prompt_only: true, duration: { allowed_seconds: [7, 9, 12, 18], default_seconds: 12, required: false } },
+  ]);
+  const submit = (resolution, seconds, settings = config) => {
+    const { requestBody } = surfaces.video({ prompt: "p", resolution, ...(seconds === undefined ? {} : { seconds }) }, model);
+    return plugin.buildSubmitRequest({ ...base, model, requestBody, config: settings }).body;
+  };
+  assert.deepEqual(report(config, []), []);
+  assert.equal(plugin.describePublicInputs({ protocol: "openai_responses", model, config, availableVariants: ["1080p"] }), undefined);
+  assert.equal(submit("1080p").duration, 12);
+  assert.throws(() => submit("720p"), /requires one of 7 seconds/);
+  for (const { resolution, duration } of report(config, ["720p", "1080p"])) {
+    for (const seconds of duration.allowed_seconds) {
+      const body = submit(resolution, seconds);
+      assert.equal(body.duration, seconds);
+      assert.equal(body.seconds, undefined);
+    }
+    assert.throws(() => submit(resolution, 8), /requires one of/);
+  }
+  const override = { models: { [model]: { minSeconds: 11, maxSeconds: 15 } } };
+  const [rule] = report(override);
+  assert.equal(rule.duration.required, true);
+  assert.equal(rule.duration.default_seconds, undefined);
+  assert.equal(rule.duration.min_seconds, 11);
+  assert.equal(rule.duration.max_seconds, 15);
+  assert.equal(submit("1080p", 11, override).seconds, 11);
+  assert.throws(() => submit("1080p", undefined, override), /requires 11–15 seconds/);
 });
 
 const durationRanges = [

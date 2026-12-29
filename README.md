@@ -255,6 +255,8 @@ curl https://gateway.example/v1/videos \
 
 `doubao@1.5.3` 基于 QuantumNous 官方 Doubao 插件 `1.5.1`，新增 `doubao-seedance-2-5-flash-261115`、`doubao-seedance-2-6-261215` 和 `doubao-seedance-2-6-flash-261215`。Seedance 2.5 Flash 支持 `480p`、`720p`；Seedance 2.6 主型号支持 `720p`、`1080p`、`4k`；2.6 Flash 支持 `480p`、`720p`、`1080p`。三者最长 30 秒。详情见[火山方舟官方教程](https://www.volcengine.com/docs/82379/2891502?lang=zh)和[模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)。
 
+`openai-video@1.0.22` 在支持该能力的网关上公开渠道实际接受的视频时长，并在模型广场的 Videos API 示例使用可用的档位和秒数。
+
 `openai-video@1.0.21` 新增 `kling-4.0`、`kling-4.0-flash` 和 `kling-4.5-preview`。[可灵视频渠道配置](#可灵视频)
 
 `video-generation` 已从市场索引下架，最后发布的版本为 `2.0.21`。已安装的实例由管理员在各网关后台清理。

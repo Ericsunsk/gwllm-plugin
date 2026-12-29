@@ -32,6 +32,33 @@
   },
   "allOf": [{"if": {"required": ["requiredCapabilities"], "properties": {"requiredCapabilities": {"contains": {"const": "submit-sse-delta@1"}}}}, "then": {"required": ["submitResponseTypes"], "properties": {"submitResponseTypes": {"contains": {"const": "sse"}}}}}],
   "$defs": {
+    "publicVideoTier": {
+      "description": "A tier returned by the optional describePublicInputs hook for openai_video. The host also checks the label against the channel's available public variants, the consistency of bounds, and whether the default is accepted. Only duration, resolution and prompt_only reach the public catalog.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resolution", "duration", "prompt_only"],
+      "properties": {
+        "resolution": {"type": "string", "pattern": "^(?:[1-9][0-9]{2,3}p|[1-9][0-9]?k)$"},
+        "duration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["required"],
+          "properties": {
+            "min_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+            "max_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+            "allowed_seconds": {"type": "array", "minItems": 1, "maxItems": 3600, "uniqueItems": true, "items": {"type": "integer", "minimum": 1, "maximum": 3600}},
+            "default_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+            "required": {"type": "boolean"}
+          },
+          "oneOf": [{"required": ["min_seconds", "max_seconds"], "not": {"required": ["allowed_seconds"]}}, {"required": ["allowed_seconds"], "not": {"anyOf": [{"required": ["min_seconds"]}, {"required": ["max_seconds"]}]}}],
+          "if": {"properties": {"required": {"const": true}}},
+          "then": {"not": {"required": ["default_seconds"]}},
+          "else": {"required": ["default_seconds"]}
+        },
+        "prompt_only": {"type": "boolean"},
+        "preferred": {"type": "boolean"}
+      }
+    },
     "providerFinalFacts": {
       "description": "Submission estimates for the final payload; image routes also require image_count; next descriptors use cumulative, nondecreasing totals",
       "type": "object", "additionalProperties": false,

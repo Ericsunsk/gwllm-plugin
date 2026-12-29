@@ -105,6 +105,12 @@ export declare const protocols: {
   /** render returns the OpenAI ImageResponse; the host adds `created` when absent and resolves response_format b64_json. */
   openai_image?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; render(ctx: unknown, task: TaskView): {created?: number; data: readonly ImageResponseEntry[]} & Record<string, unknown>};
 };
+/** Public capability discovery for locally configured Videos channels. availableVariants are mapped public resolution labels. */
+export interface PublicInputsContext {readonly protocol: "openai_video"; readonly model: string; readonly config: Readonly<Record<string, JSONValue>>; readonly availableVariants: readonly string[]}
+export type PublicVideoDuration = ({min_seconds: number; max_seconds: number} | {allowed_seconds: readonly number[]}) & ({required: true} | {required: false; default_seconds: number});
+export interface PublicVideoTier {resolution: string; duration: PublicVideoDuration; prompt_only: boolean; preferred?: boolean}
+/** Optional. Return the effective local submission constraints without making requests. */
+export declare function describePublicInputs(ctx: PublicInputsContext): readonly PublicVideoTier[] | undefined;
 export declare function buildSubmitRequest(ctx: DriverContext): RequestDescriptor;
 export interface SubmitEvent {event: string; id: string; data: string}
 export type JSONPath = readonly (string | number)[];
