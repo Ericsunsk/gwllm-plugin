@@ -72,12 +72,12 @@
         54,
         45
       ],
-      "latest": "1.5.3",
+      "latest": "1.5.4",
       "versions": [
         {
-          "version": "1.5.3",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/c669afcd05bc1a43eaa15389b012c6c61d4d4b40/plugins/doubao/plugin.js",
-          "sha256": "c9c531d3ae6fd6038c875dd62e6766831b5eda69938a73fedf13852a7f8ec39a",
+          "version": "1.5.4",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/61c040a7b518b05f4f712e95e46fdf0242f47988/plugins/doubao/plugin.js",
+          "sha256": "d8954605fe8448ef09f7c3a807e159bd2bc18c3476c213b8a0a517ed70a70128",
           "minApiVersion": 1,
           "kind": "task"
         }
