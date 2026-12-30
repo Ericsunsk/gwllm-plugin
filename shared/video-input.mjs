@@ -241,7 +241,7 @@ export function validateVideoOutboundOption(value, key, model, definition) {
   throw new Error("Invalid channel " + key + " for " + model);
 }
 
-export function videoOutboundOptions(config, model, { outboundDefaults, automaticMultipart }) {
+export function videoOutboundOptions(config, model, { outboundDefaults, automaticMultipart = false }) {
   const models = config?.models;
   if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
   const settings = models?.[model];
@@ -265,8 +265,8 @@ export function videoOutboundOptions(config, model, { outboundDefaults, automati
 export function videoSubmitOptions(config, model, profile, input) {
   const { options, multipart } = videoOutboundOptions(config, model, input);
   const seconds = videoSubmitDuration(config, model, profile, input);
-  const references = validateVideoReferences(options, model, profile, { counts: input.counts, resolution: input.resolution, multipart });
-  return { options, seconds, multipart, references };
+  validateVideoReferences(options, model, profile, { counts: input.counts, resolution: input.resolution, multipart });
+  return { options, seconds, multipart };
 }
 
 export function validateVideoMinimumImages(model, minImages, imageCount) {
@@ -444,7 +444,7 @@ export function requestedVideoAspectRatio(sources) {
   return { requested, field };
 }
 
-export function videoSubmitFrame(options, model, source, { resolution, requestedSize }, { catalog, defaultSizeMode }) {
+export function videoSubmitFrame(options, model, source, { resolution, requestedSize }, { catalog, defaultSizeMode, channel }) {
   const { sizeMode, resolutionCase, aspectRatioField, autoAspectRatioMode } = options;
   const mode = sizeMode ?? defaultSizeMode;
   const label = resolutionCase === "upper" ? resolution.toUpperCase() : resolution;
@@ -453,7 +453,6 @@ export function videoSubmitFrame(options, model, source, { resolution, requested
   let size;
   if (mode === "resolution") size = label;
   if (sendsPixels) size = pixels ?? catalog.dimensions[resolution];
-  const channel = videoChannelAspectRatios(options, model);
   const sources = [source, plainObject(source.metadata)];
   const autoDisabled = `Video aspect ratio "auto" must be enabled in allowedAspectRatios or defaultAspectRatio for ${model}`;
   if (!channel) {

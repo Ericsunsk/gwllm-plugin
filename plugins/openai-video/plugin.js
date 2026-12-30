@@ -347,7 +347,7 @@ function validateVideoOutboundOption(value, key, model, definition) {
   throw new Error("Invalid channel " + key + " for " + model);
 }
 
-function videoOutboundOptions(config, model, { outboundDefaults, automaticMultipart }) {
+function videoOutboundOptions(config, model, { outboundDefaults, automaticMultipart = false }) {
   const models = config?.models;
   if (models !== undefined && !plainObject(models)) throw new Error("Invalid channel models configuration");
   const settings = models?.[model];
@@ -371,8 +371,8 @@ function videoOutboundOptions(config, model, { outboundDefaults, automaticMultip
 function videoSubmitOptions(config, model, profile, input) {
   const { options, multipart } = videoOutboundOptions(config, model, input);
   const seconds = videoSubmitDuration(config, model, profile, input);
-  const references = validateVideoReferences(options, model, profile, { counts: input.counts, resolution: input.resolution, multipart });
-  return { options, seconds, multipart, references };
+  validateVideoReferences(options, model, profile, { counts: input.counts, resolution: input.resolution, multipart });
+  return { options, seconds, multipart };
 }
 
 function validateVideoMinimumImages(model, minImages, imageCount) {
@@ -550,7 +550,7 @@ function requestedVideoAspectRatio(sources) {
   return { requested, field };
 }
 
-function videoSubmitFrame(options, model, source, { resolution, requestedSize }, { catalog, defaultSizeMode }) {
+function videoSubmitFrame(options, model, source, { resolution, requestedSize }, { catalog, defaultSizeMode, channel }) {
   const { sizeMode, resolutionCase, aspectRatioField, autoAspectRatioMode } = options;
   const mode = sizeMode ?? defaultSizeMode;
   const label = resolutionCase === "upper" ? resolution.toUpperCase() : resolution;
@@ -559,7 +559,6 @@ function videoSubmitFrame(options, model, source, { resolution, requestedSize },
   let size;
   if (mode === "resolution") size = label;
   if (sendsPixels) size = pixels ?? catalog.dimensions[resolution];
-  const channel = videoChannelAspectRatios(options, model);
   const sources = [source, plainObject(source.metadata)];
   const autoDisabled = `Video aspect ratio "auto" must be enabled in allowedAspectRatios or defaultAspectRatio for ${model}`;
   if (!channel) {
@@ -1107,31 +1106,30 @@ function videoReferenceField(options, field) {
   return options[referenceType(field) + "Field"] ?? field;
 }
 
-function submitVideoFrame(options, model, requestBody, resolution, requestedSize) {
-  const frame = videoSubmitFrame(
-    options,
-    model,
-    requestBody,
-    { resolution, requestedSize },
-    { catalog: VIDEO_RESOLUTION_CATALOG, defaultSizeMode: VIDEO_MODELS[model].omitUpstreamSize ? "omit" : "pixels" }
-  );
+function videoFrameRules(options, model) {
+  const channel = videoChannelAspectRatios(options, model);
+  const sizing = { catalog: VIDEO_RESOLUTION_CATALOG, defaultSizeMode: VIDEO_MODELS[model].omitUpstreamSize ? "omit" : "pixels", channel };
   const { audioField } = options;
   const audioName = audioField === undefined ? undefined : referenceFieldName(audioField).toLowerCase();
-  if (RESERVED_AUDIO_FIELDS.has(audioName) || (frame.aspectRatioConfigured && VIDEO_ASPECT_RATIO_FIELDS.includes(audioName))) {
-    throw new Error("Invalid channel audioField for " + model + ": " + audioField + " is reserved");
-  }
-  return frame;
+  const reservedAudioField = RESERVED_AUDIO_FIELDS.has(audioName) || (channel && VIDEO_ASPECT_RATIO_FIELDS.includes(audioName));
+  return {
+    channel,
+    submit(requestBody, size) {
+      const frame = videoSubmitFrame(options, model, requestBody, size, sizing);
+      if (reservedAudioField) throw new Error("Invalid channel audioField for " + model + ": " + audioField + " is reserved");
+      return frame;
+    },
+  };
 }
 
 const MAX_PUBLIC_VIDEO_OPTIONS = 128;
 const COMMON_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
 
-function publicVideoAspectRatio(options, model, resolution) {
-  const channel = videoChannelAspectRatios(options, model);
-  const requestedSize = videoSize(resolution, "resolution");
+function publicVideoAspectRatio({ channel, submit }, resolution) {
+  const size = { resolution, requestedSize: videoSize(resolution, "resolution") };
   function accepts(value) {
     try {
-      submitVideoFrame(options, model, value === undefined ? {} : { aspect_ratio: value }, resolution, requestedSize);
+      submit(value === undefined ? {} : { aspect_ratio: value }, size);
       return true;
     } catch (e) {
       return false;
@@ -1153,15 +1151,23 @@ function publicVideoAspectRatio(options, model, resolution) {
 export function describePublicInputs({ protocol, model, config, availableVariants }) {
   if (protocol !== "openai_video" || canonicalModel(model) !== model) return;
   const profile = submitCapabilities(model);
+  let outbound;
+  let frameRules;
+  try {
+    outbound = videoOutboundOptions(config, model, { outboundDefaults: profile.outbound?.vendor });
+    frameRules = videoFrameRules(outbound.options, model);
+  } catch (e) {
+    return [];
+  }
+  const { options, multipart } = outbound;
   const tiers = [];
   for (const resolution of availableVariants) {
     if (!RESOLUTIONS.includes(resolution)) continue;
     try {
-      const { options, multipart } = videoOutboundOptions(config, model, { outboundDefaults: profile.outbound?.vendor });
       const { defaultSeconds, range, available } = videoChannelDurationLimits(config, model, profile, resolution);
       if (available && !available.length) continue;
       const references = validateVideoReferences(options, model, profile, { resolution, multipart });
-      const aspectRatio = publicVideoAspectRatio(options, model, resolution);
+      const aspectRatio = publicVideoAspectRatio(frameRules, resolution);
       if ((aspectRatio.required && !aspectRatio.options.length) || references.minImages > MAX_PUBLIC_VIDEO_OPTIONS) continue;
       tiers.push({
         resolution,
@@ -1207,7 +1213,7 @@ export function buildSubmitRequest(ctx) {
     automaticMultipart,
     outboundDefaults: profile.outbound?.[upstream?.kind ?? "vendor"],
   });
-  const { size, aspectRatioConfigured, ratioFields } = submitVideoFrame(options, model, requestBody, modelVariant, requestedSize);
+  const { size, aspectRatioConfigured, ratioFields } = videoFrameRules(options, model).submit(requestBody, { resolution: modelVariant, requestedSize });
 
   const body = { model: upstreamModel, prompt, [options.durationField ?? "seconds"]: seconds };
   if (size !== undefined) body[options.sizeField ?? "size"] = size;
