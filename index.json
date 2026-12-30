@@ -120,12 +120,12 @@
         },
         "openai_video"
       ],
-      "latest": "1.0.21",
+      "latest": "1.0.22",
       "versions": [
         {
-          "version": "1.0.21",
-          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/9d72f1f07f002b36d9505fa9d57acec2c2eec34b/plugins/openai-video/plugin.js",
-          "sha256": "cc616d7c5ce09d47f5ed24b12c9ffffb8e2723ac2ba73a3c2c78975cf2265133",
+          "version": "1.0.22",
+          "path": "https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/1cc540fa8968014130bce0de6c78e5645537ddf9/plugins/openai-video/plugin.js",
+          "sha256": "19c990bc875887eb94ceda93636f7513d967aff879c8dc181138f7379ace7754",
           "minApiVersion": 1,
           "kind": "task"
         }
