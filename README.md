@@ -253,6 +253,8 @@ curl https://gateway.example/v1/videos \
 当前可安装版本以 [插件市场索引](https://raw.githubusercontent.com/Ericsunsk/gwllm-plugin/marketplace/index.json) 为准。
 各插件独立发布，源码固定到对应的 Git commit，并通过 SHA256 校验完整性。
 
+`doubao@1.5.4` 在支持该能力的网关上为 11 个官方 Seedance 型号公开 `/v1/videos` 的协议参数。示例按型号使用 `seconds`、`metadata.resolution` 和 `metadata.ratio`。Seedance 2.x 在提供首帧或有效参考素材时可省略 `prompt`。Seedance 1.0 Lite I2V 需要首帧，提示词可省略，详情页只展示参数说明。`metadata.seed` 由插件原样转发，是否生效由上游模型决定。[火山方舟请求参数](https://www.volcengine.com/docs/82379/1520757?lang=zh)
+
 `doubao@1.5.3` 基于 QuantumNous 官方 Doubao 插件 `1.5.1`，新增 `doubao-seedance-2-5-flash-261115`、`doubao-seedance-2-6-261215` 和 `doubao-seedance-2-6-flash-261215`。Seedance 2.5 Flash 支持 `480p`、`720p`；Seedance 2.6 主型号支持 `720p`、`1080p`、`4k`；2.6 Flash 支持 `480p`、`720p`、`1080p`。三者最长 30 秒。详情见[火山方舟官方教程](https://www.volcengine.com/docs/82379/2891502?lang=zh)和[模型价格](https://www.volcengine.com/docs/82379/1544106?lang=zh)。
 
 `openai-video@1.0.22` 在支持该能力的网关上公开渠道实际接受的分辨率、时长、宽高比和参考素材限制。模型广场的 Videos API 参数和示例随档位联动，并为需要参考图的档位补齐示例 URL。公开档位和提交请求使用同一套时长规则。

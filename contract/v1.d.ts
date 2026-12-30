@@ -105,14 +105,25 @@ export declare const protocols: {
   /** render returns the OpenAI ImageResponse; the host adds `created` when absent and resolves response_format b64_json. */
   openai_image?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; render(ctx: unknown, task: TaskView): {created?: number; data: readonly ImageResponseEntry[]} & Record<string, unknown>};
 };
-/** Public capability discovery for locally configured Videos channels. availableVariants are mapped public resolution labels. */
+/** Public capability discovery for Videos. availableVariants are mapped public resolution labels. */
 export interface PublicInputsContext {readonly protocol: "openai_video"; readonly model: string; readonly config: Readonly<Record<string, JSONValue>>; readonly availableVariants: readonly string[]}
 export type PublicVideoDuration = ({min_seconds: number; max_seconds: number} | {allowed_seconds: readonly number[]}) & ({required: true} | {required: false; default_seconds: number});
 export interface PublicVideoAspectRatio {options: readonly string[]; required: boolean}
 export interface PublicVideoReferences {min_images: number; max_images?: number; max_videos?: number; max_audios?: number; max_total?: number}
 export interface PublicVideoTier {resolution: string; duration: PublicVideoDuration; aspect_ratio: PublicVideoAspectRatio; references: PublicVideoReferences; preferred?: boolean}
-/** Optional. Return the effective local submission constraints without making requests. */
-export declare function describePublicInputs(ctx: PublicInputsContext): readonly PublicVideoTier[] | undefined;
+export type PublicVideoParameter = {
+  /** The exact path "prompt" can describe an optional prompt without options or an example. */
+  path: string;
+  description: LocalizedText;
+} & (
+  | {type: "string"; options?: readonly string[]; example?: string}
+  | {type: "integer"; minimum?: number; maximum?: number; special_values?: readonly number[]; example?: number}
+  | {type: "boolean"; example?: boolean}
+  | {type: "array" | "string[]"}
+);
+export interface PublicVideoRequest {parameters: readonly PublicVideoParameter[]}
+/** Optional. Return mapped tiers or the JSON request fields for a model without routing variants. */
+export declare function describePublicInputs(ctx: PublicInputsContext): readonly PublicVideoTier[] | PublicVideoRequest | undefined;
 export declare function buildSubmitRequest(ctx: DriverContext): RequestDescriptor;
 export interface SubmitEvent {event: string; id: string; data: string}
 export type JSONPath = readonly (string | number)[];

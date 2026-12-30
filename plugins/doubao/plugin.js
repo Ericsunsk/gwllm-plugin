@@ -1,30 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
 // Derived from QuantumNous/new-api-plugins@18cb3a37fe459f3b8d9bbc8744454d3a0227e8bd.
 // Ericsunsk's 1.5.2 fork adds the Seedance 2.6 and 2.6 Flash Ark model profiles.
-// Seedance capabilities from the Ark model list, not prices: the output
-// resolutions each model offers, the longest output duration in seconds
-// (duration -1 lets Seedance 1.5 pro and 2.x pick a length up to it), whether
-// it accepts reference video input (Seedance 2.x prices video-to-video tokens
-// separately) and whether audio output is priced separately (Seedance 1.5 pro;
-// generate_audio defaults to true). Seedance 1.0 lite is no longer listed and
-// keeps the 1.0 pro tiers.
-const VIDEO_MODELS = {
-  "doubao-seedance-1-0-pro-250528": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12 },
-  "doubao-seedance-1-0-lite-t2v": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12 },
-  "doubao-seedance-1-0-lite-i2v": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12 },
-  "doubao-seedance-1-5-pro-251215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12, audio: true },
-  "doubao-seedance-2-0-260128": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
+const UP_TO_720P = ["480p", "720p"];
+const UP_TO_1080P = [...UP_TO_720P, "1080p"];
+// Undeclared endpoints reached through channel mapping keep all Ark resolution tiers.
+const SEEDANCE_RESOLUTIONS = [...UP_TO_1080P, "4k"];
+const DEFAULT_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, maxDuration: 30, pricesVideoInputSeparately: true };
+
+// Ark's shared capabilities for each model family. Seedance 1.0 Lite keeps the 1.0 Pro tiers.
+const SEEDANCE_10 = { resolutions: UP_TO_1080P, minDuration: 2, maxDuration: 12 };
+const SEEDANCE_2 = {
+  minDuration: 4,
+  autoDuration: true,
+  firstFrame: "optional",
+  ratios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],
+  generateAudio: true,
+  watermark: true,
+  pricesVideoInputSeparately: true,
 };
-// Every Ark resolution tier; an endpoint ID reached through channel mapping
-// without a declared profile keeps them all and the longest Seedance duration.
-const SEEDANCE_RESOLUTIONS = ["480p", "720p", "1080p", "4k"];
-const DEFAULT_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, maxDuration: 30, videoInput: true };
+const SEEDANCE_20 = { ...SEEDANCE_2, maxDuration: 15, references: { images: 9, videos: 3, audios: 3, audioOnly: false } };
+const SEEDANCE_25_26 = {
+  ...SEEDANCE_2,
+  maxDuration: 30,
+  keepEditedDuration: true,
+  requireAdaptiveRatio: true,
+  references: { images: 30, videos: 10, audios: 10, audioOnly: true },
+};
+const SEEDANCE_25_26_FLASH = { ...SEEDANCE_25_26, references: { ...SEEDANCE_25_26.references, images: 10, videos: 5, audios: 5 } };
+
+const VIDEO_MODELS = {
+  "doubao-seedance-1-0-pro-250528": { ...SEEDANCE_10, firstFrame: "optional" },
+  "doubao-seedance-1-0-lite-t2v": SEEDANCE_10,
+  "doubao-seedance-1-0-lite-i2v": { ...SEEDANCE_10, firstFrame: "required" },
+  "doubao-seedance-1-5-pro-251215": {
+    resolutions: UP_TO_1080P,
+    maxDuration: 12,
+    autoDuration: true,
+    firstFrame: "optional",
+    generateAudio: true,
+    pricesAudioSeparately: true,
+  },
+  "doubao-seedance-2-0-260128": { ...SEEDANCE_20, resolutions: SEEDANCE_RESOLUTIONS },
+  "doubao-seedance-2-0-fast-260128": { ...SEEDANCE_20, resolutions: UP_TO_720P },
+  "doubao-seedance-2-0-mini-260615": { ...SEEDANCE_20, resolutions: UP_TO_720P },
+  "doubao-seedance-2-5-260628": { ...SEEDANCE_25_26, resolutions: UP_TO_1080P },
+  "doubao-seedance-2-5-flash-261115": { ...SEEDANCE_25_26_FLASH, resolutions: UP_TO_720P },
+  "doubao-seedance-2-6-261215": { ...SEEDANCE_25_26, resolutions: ["720p", "1080p", "4k"] },
+  "doubao-seedance-2-6-flash-261215": { ...SEEDANCE_25_26_FLASH, resolutions: UP_TO_1080P },
+};
 // Per-resolution Ark input-video token price divided by the no-video rate.
 const VIDEO_INPUT_RATIOS = {
   "doubao-seedance-2-5-flash-261115": { "480p": 28 / 46, "720p": 28 / 46 },
@@ -273,7 +296,7 @@ function seedanceUsageSchema(profile) {
     },
   };
   // Whether the request includes reference video input; Seedance 2.x prices video-to-video tokens at a lower unit rate.
-  if (profile.videoInput) {
+  if (profile.pricesVideoInputSeparately) {
     schema.video_input = {
       enum: ["none", "video"],
       enumLabels: { none: { en: "No reference video", zh: "无参考视频" }, video: { en: "With reference video", zh: "有参考视频" } },
@@ -281,7 +304,7 @@ function seedanceUsageSchema(profile) {
     };
   }
   // Seedance 1.5 pro prices videos with and without audio differently.
-  if (profile.audio) {
+  if (profile.pricesAudioSeparately) {
     schema.generate_audio = {
       type: "boolean",
       description: { en: "Whether audio is generated", zh: "是否生成音频" },
@@ -296,16 +319,16 @@ function seedanceUsageSchema(profile) {
 // examples, plus the reference-video and silent variants the profile prices.
 function seedanceUsageExamples(profile) {
   const specs = profile.resolutions.map((resolution) => ({
-    label: resolution + " · 5s" + (profile.audio ? " · 有声" : ""),
+    label: resolution + " · 5s" + (profile.pricesAudioSeparately ? " · 有声" : ""),
     resolution: resolution,
     seconds: 5,
   }));
-  if (profile.videoInput) specs.push({ label: "720p · 5s (+4s 输入视频)", resolution: "720p", seconds: 9, video_input: "video" });
-  if (profile.audio) specs.push({ label: "720p · 5s · 无声", resolution: "720p", seconds: 5, generate_audio: false });
+  if (profile.pricesVideoInputSeparately) specs.push({ label: "720p · 5s (+4s 输入视频)", resolution: "720p", seconds: 9, video_input: "video" });
+  if (profile.pricesAudioSeparately) specs.push({ label: "720p · 5s · 无声", resolution: "720p", seconds: 5, generate_audio: false });
   return specs.map((spec) => {
     const facts = { tokens: Math.round(estimateTokens(spec.seconds, spec.resolution)), resolution: spec.resolution };
-    if (profile.videoInput) facts.video_input = spec.video_input || "none";
-    if (profile.audio) facts.generate_audio = spec.generate_audio !== false;
+    if (profile.pricesVideoInputSeparately) facts.video_input = spec.video_input || "none";
+    if (profile.pricesAudioSeparately) facts.generate_audio = spec.generate_audio !== false;
     return { label: spec.label, facts: facts };
   });
 }
@@ -358,7 +381,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation and Seedream image generation",
     zh: "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成",
   },
-  version: "1.5.3",
+  version: "1.5.4",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: PREVIEW_MODELS,
@@ -461,6 +484,131 @@ function videoProfile(ctx) {
     if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return VIDEO_MODELS[model];
   }
   return DEFAULT_VIDEO_PROFILE;
+}
+
+// Ark describes these fields by model and task type in its Create Video Generation Task reference.
+export function describePublicInputs({ protocol, model }) {
+  if (protocol !== "openai_video" || !Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return;
+  const profile = VIDEO_MODELS[model];
+  const { references, minDuration, autoDuration } = profile;
+  const imageRequired = profile.firstFrame === "required";
+  const parameters = [];
+  if (references || imageRequired) {
+    parameters.push({
+      path: "prompt",
+      type: "string",
+      description: imageRequired
+        ? { en: "Optional with the required first-frame image.", zh: "提供首帧图片后可省略提示词。" }
+        : {
+            en: "Required for text-to-video. Optional with a first frame or valid reference media.",
+            zh: "纯文本生成时必填。有首帧或有效参考素材时可省略。",
+          },
+    });
+  }
+  parameters.push(
+    {
+      path: "seconds",
+      type: "integer",
+      description: profile.keepEditedDuration
+        ? {
+            en: "Output duration in seconds. Use -1 for automatic duration. Video editing requires -1 to follow the source video length.",
+            zh: "输出时长，单位为秒。-1 由模型决定时长。编辑视频时必须传 -1，输出时长跟随待编辑视频。",
+          }
+        : autoDuration
+          ? { en: "Output duration in seconds. Use -1 to let the model choose.", zh: "输出时长，单位为秒。-1 由模型决定时长。" }
+          : { en: "Output duration in seconds.", zh: "输出时长，单位为秒。" },
+      ...(minDuration === undefined ? {} : { minimum: minDuration }),
+      maximum: profile.maxDuration,
+      ...(autoDuration ? { special_values: [-1] } : {}),
+      ...(imageRequired ? {} : { example: 5 }),
+    },
+    {
+      path: "metadata.resolution",
+      type: "string",
+      description: { en: "Output video resolution.", zh: "输出视频分辨率。" },
+      options: [...profile.resolutions],
+      ...(imageRequired ? {} : { example: "720p" }),
+    }
+  );
+  if (profile.ratios) {
+    parameters.push({
+      path: "metadata.ratio",
+      type: "string",
+      description: profile.requireAdaptiveRatio
+        ? {
+            en: "Output aspect ratio. First-frame and first/last-frame generation, video editing and video extension require adaptive.",
+            zh: "输出视频宽高比。首帧、首尾帧生视频、视频编辑和延长只接受 adaptive。",
+          }
+        : { en: "Output aspect ratio. Use adaptive to match the task and input.", zh: "输出视频宽高比。adaptive 根据任务与输入自动适配。" },
+      options: [...profile.ratios],
+      example: "16:9",
+    });
+  }
+  if (profile.firstFrame) {
+    parameters.push(
+      {
+        path: "input_reference",
+        type: "string",
+        description: imageRequired
+          ? {
+              en: "This model requires an input image. Provide its first-frame URL here, in images, or in metadata.content.",
+              zh: "此型号需要输入图片。可在此字段、images 或 metadata.content 中提供首帧图片 URL。",
+            }
+          : {
+              en: "One first-frame image URL. Used only when images and metadata.content supply no media.",
+              zh: "单张首帧图片 URL。images 和 metadata.content 均未提供素材时生效。",
+            },
+      },
+      {
+        path: "images",
+        type: "string[]",
+        description: {
+          en: "In JSON, supply a single first-frame image URL in the array. Use metadata.content to assign roles to multiple inputs.",
+          zh: "JSON 数组中可传一张首帧图片的 URL。多项素材请通过 metadata.content 指定角色。",
+        },
+      }
+    );
+    let content = {
+      en: "Use image_url with role first_frame, and optionally last_frame, for frame-based generation.",
+      zh: "首帧或首尾帧生视频使用 image_url，角色分别填写 first_frame 和 last_frame。",
+    };
+    if (references) {
+      const { images, videos, audios, audioOnly } = references;
+      content = {
+        en: `Use first_frame/last_frame for image_url, or reference_image, reference_video and reference_audio for image_url, video_url and audio_url. Reference limits: ${images} images, ${videos} videos, ${audios} audio clips.${audioOnly ? "" : " Audio needs an image or video reference."}`,
+        zh: `首帧、尾帧用 image_url，角色为 first_frame、last_frame。参考图片、视频、音频分别用 image_url、video_url、audio_url，角色为 reference_image、reference_video、reference_audio，最多 ${images} 张图、${videos} 个视频、${audios} 段音频。${audioOnly ? "可只传参考音频。" : "音频须与参考图或参考视频一起传入。"}`,
+      };
+    } else if (imageRequired) {
+      content = {
+        en: "Provide a first frame as image_url with role first_frame. For a tail frame, use last_frame. Use reference_image for reference images.",
+        zh: "须提供首帧图片。使用 image_url，角色为 first_frame。尾帧角色为 last_frame，参考图角色为 reference_image。",
+      };
+    }
+    parameters.push({ path: "metadata.content", type: "array", description: content });
+  }
+  if (profile.generateAudio) {
+    parameters.push({
+      path: "metadata.generate_audio",
+      type: "boolean",
+      description: { en: "Generate synchronized audio. Defaults to true.", zh: "生成与画面同步的声音，默认开启。" },
+    });
+  }
+  if (profile.watermark) {
+    parameters.push({
+      path: "metadata.watermark",
+      type: "boolean",
+      description: { en: "Add an AI-generated watermark. Defaults to false.", zh: "添加 AI 生成水印，默认关闭。" },
+    });
+  }
+  parameters.push({
+    path: "metadata.seed",
+    type: "integer",
+    description: {
+      en: "Random seed forwarded to Ark as supplied. Check whether your upstream model accepts it.",
+      zh: "随机种子，原样转发至方舟。是否生效以实际上游模型为准。",
+    },
+  });
+  return { parameters };
 }
 
 // Resolution tier the reservation is estimated at: the requested tier or the
@@ -1015,7 +1163,7 @@ export function extractUsage(ctx) {
   // expressions saved when all Seedance models declared the field then keep
   // matching their no-video tier.
   facts.video_input = hasVideo(metadata.content) ? "video" : "none";
-  if (profile.audio) facts.generate_audio = metadata.generate_audio !== false;
+  if (profile.pricesAudioSeparately) facts.generate_audio = metadata.generate_audio !== false;
   return facts;
 }
 
